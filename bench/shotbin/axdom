@@ -1,0 +1,15 @@
+#!/bin/bash
+# Screenshot baseline: the agent may only take screenshots, click coordinates, type with real
+# keystrokes and press keys. No accessibility output ever reaches it: type/key run with --no-snap
+# and their stderr (which can mention accessibility checks) is replaced by a plain "done".
+REAL="$(cd "$(dirname "$0")/../.." && pwd)/bin/axdom"
+# Like a real computer-use agent, send input to whatever is on screen: don't refuse when a helper
+# process (Pages' document picker, a popover) holds focus. Terminals are hidden during benchmark runs.
+export AXDOM_NO_FOCUS_CHECK=1
+cmd="$1"; shift
+case "$cmd" in
+  shot|mouse) exec "$REAL" "$cmd" "$@" ;;
+  type) "$REAL" type "$@" --keys --no-snap >/dev/null 2>&1 && echo "done" || { echo "type failed" >&2; exit 1; } ;;
+  key)  "$REAL" key "$@" --no-snap >/dev/null 2>&1 && echo "done" || { echo "key failed" >&2; exit 1; } ;;
+  *) echo "axdom: only shot, mouse, type and key are available here" >&2; exit 2 ;;
+esac

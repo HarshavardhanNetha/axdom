@@ -1,0 +1,2 @@
+{"task": "sys_apps/259bcb80", "arm": "gemini-dom", "rep": 1, "model": "gemini-3.8-flash", "success": true, "score": 100, "adapted": true, "wall_s": 22.3, "turns": 8, "cost_usd": 0.012396, "input_tokens": 14858, "output_tokens": 334, "answer": "1,440", "error": false}
+{"task": "sys_apps/259bcb80", "arm": "gemini-shot", "rep": 1, "model": "gemini-3.8-flash", "success": true, "score": 100, "adapted": true, "wall_s": 49.7, "turns": 13, "cost_usd": 0.025685, "input_tokens": 41576, "output_tokens": 1291, "answer": "1,440", "error": false}

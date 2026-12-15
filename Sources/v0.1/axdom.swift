@@ -1,0 +1,671 @@
+// axdom — spike: project a native macOS app's accessibility tree as a compact DOM,
+// and act on it by ref (click / set / type / key).
+//
+//   axdom apps
+//   axdom open <App>
+//   axdom snapshot <App> [--raw] [--menus] [--rows N]
+//   axdom click <ref> [--mouse] [--no-snap]
+//   axdom set <ref> <text> [--no-snap]
+//   axdom type <text> [--ref <ref>] [--no-snap]
+//   axdom key <combo> [--app <App>] [--no-snap]      e.g. cmd+n, return, cmd+shift+z
+//
+// Refs from the last snapshot are kept in ~/.axdom/last.json as child-index paths,
+// re-resolved (and role-checked) at action time.
+
+import Cocoa
+import ApplicationServices
+import Foundation
+
+// MARK: - Options
+
+var args = Array(CommandLine.arguments.dropFirst())
+func flag(_ name: String) -> Bool {
+    if let i = args.firstIndex(of: name) { args.remove(at: i); return true }
+    return false
+}
+func option(_ name: String) -> String? {
+    if let i = args.firstIndex(of: name), i + 1 < args.count {
+        let v = args[i + 1]; args.removeSubrange(i...i + 1); return v
+    }
+    return nil
+}
+
+let optRaw = flag("--raw")
+var optMenus = flag("--menus")
+let optMouse = flag("--mouse")
+let optNoSnap = flag("--no-snap")
+let optFull = flag("--full")
+let optRows = Int(option("--rows") ?? "") ?? 40
+let optRef = option("--ref")
+let optApp = option("--app")
+let optAt = option("--at")
+let maxDepth = 60
+let maxNodes = 5000
+
+func die(_ msg: String) -> Never {
+    FileHandle.standardError.write((msg + "\n").data(using: .utf8)!)
+    exit(1)
+}
+func info(_ msg: String) {
+    FileHandle.standardError.write(("# " + msg + "\n").data(using: .utf8)!)
+}
+func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e6 }
+
+// MARK: - AX attribute fetching (batched: one IPC per element)
+
+let ATTRS = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue",
+             "AXEnabled", "AXFocused", "AXSelected", "AXPosition", "AXSize", "AXChildren", "AXIdentifier"]
+
+struct Raw {
+    var role = "", subrole = "", title = "", desc = "", value = "", placeholder = "", ident = ""
+    var enabled = true, focused = false, selected = false
+    var frame = CGRect.zero
+    var children: [AXUIElement] = []
+}
+
+func isAXValue(_ v: AnyObject) -> Bool { CFGetTypeID(v) == AXValueGetTypeID() }
+
+func stringish(_ v: AnyObject) -> String {
+    if let s = v as? String { return s }
+    if isAXValue(v) { return "" }
+    if let n = v as? NSNumber { return n.stringValue }
+    if let a = v as? NSAttributedString { return a.string }
+    return ""
+}
+
+func fetch(_ el: AXUIElement) -> Raw {
+    var r = Raw()
+    var out: CFArray?
+    let err = AXUIElementCopyMultipleAttributeValues(el, ATTRS as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &out)
+    guard err == .success, let arr = out as [AnyObject]?, arr.count == ATTRS.count else { return r }
+    r.role = stringish(arr[0]); r.subrole = stringish(arr[1]); r.title = stringish(arr[2])
+    r.desc = stringish(arr[3]); r.value = stringish(arr[4]); r.placeholder = stringish(arr[5])
+    if let b = arr[6] as? Bool { r.enabled = b }
+    if let b = arr[7] as? Bool { r.focused = b }
+    if let b = arr[8] as? Bool { r.selected = b }
+    var pt = CGPoint.zero, sz = CGSize.zero
+    if isAXValue(arr[9]) { AXValueGetValue(arr[9] as! AXValue, .cgPoint, &pt) }
+    if isAXValue(arr[10]) { AXValueGetValue(arr[10] as! AXValue, .cgSize, &sz) }
+    r.frame = CGRect(origin: pt, size: sz)
+    if let kids = arr[11] as? [AXUIElement] { r.children = kids }
+    r.ident = stringish(arr[12])
+    return r
+}
+
+func getAttr(_ el: AXUIElement, _ name: String) -> AnyObject? {
+    var v: CFTypeRef?
+    return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
+}
+
+// MARK: - App lookup
+
+func findApp(_ q: String) -> NSRunningApplication? {
+    let apps = NSWorkspace.shared.runningApplications
+    if let pid = Int32(q) { return apps.first { $0.processIdentifier == pid } }
+    let l = q.lowercased()
+    return apps.first { $0.localizedName?.lowercased() == l || $0.bundleIdentifier?.lowercased() == l }
+}
+
+// MARK: - Tree
+
+final class Node {
+    let el: AXUIElement; let raw: Raw; let path: [Int]
+    var kids: [Node] = []
+    var truncated = 0
+    init(_ el: AXUIElement, _ raw: Raw, _ path: [Int]) { self.el = el; self.raw = raw; self.path = path }
+}
+
+var walked = 0
+let LISTS: Set = ["AXOutline", "AXTable", "AXList"]
+
+func build(_ el: AXUIElement, _ path: [Int], _ depth: Int) -> Node {
+    let raw = fetch(el); walked += 1
+    let n = Node(el, raw, path)
+    if depth >= maxDepth || walked >= maxNodes { return n }
+    var rows = 0
+    for (i, c) in raw.children.enumerated() {
+        if depth == 0 && !optMenus && !optRaw {
+            // skip the menu bar at the app root unless asked
+            if (getAttr(c, "AXRole") as? String) == "AXMenuBar" { continue }
+        }
+        if LISTS.contains(raw.role) && !optRaw {
+            let role = getAttr(c, "AXRole") as? String ?? ""
+            if role == "AXColumn" { continue }
+            if role == "AXRow" {
+                rows += 1
+                if rows > optRows { n.truncated += 1; continue }
+            }
+        }
+        n.kids.append(build(c, path + [i], depth + 1))
+    }
+    return n
+}
+
+// MARK: - Serialization
+
+let INTERACTIVE: Set = ["AXButton", "AXTextField", "AXTextArea", "AXCheckBox", "AXRadioButton", "AXPopUpButton",
+                        "AXMenuButton", "AXRow", "AXMenuItem", "AXMenuBarItem", "AXLink", "AXComboBox", "AXSlider",
+                        "AXDisclosureTriangle", "AXIncrementor", "AXSearchField", "AXColorWell", "AXDateField"]
+let COLLAPSE: Set = ["AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXLayoutItem", "AXUnknown", "AXCell",
+                     "AXOpaqueProviderGroup", "AXRadioGroup", "AXMenu"]
+let DROP: Set = ["AXSplitter", "AXScrollBar", "AXValueIndicator", "AXGrowArea", "AXColumn", "AXHandle"]
+let SHOW_VALUE: Set = ["AXTextField", "AXTextArea", "AXCheckBox", "AXRadioButton", "AXSlider", "AXComboBox",
+                       "AXPopUpButton", "AXSearchField", "AXDateField", "AXIncrementor"]
+let TAG: [String: String] = [
+    "AXApplication": "app", "AXWindow": "window", "AXSheet": "sheet", "AXDialog": "dialog", "AXButton": "button",
+    "AXTextField": "input", "AXTextArea": "textarea", "AXStaticText": "text", "AXRow": "row", "AXOutline": "outline",
+    "AXTable": "table", "AXList": "list", "AXCheckBox": "checkbox", "AXRadioButton": "radio", "AXPopUpButton": "select",
+    "AXMenuButton": "menubutton", "AXToolbar": "toolbar", "AXGroup": "group", "AXScrollArea": "scroll",
+    "AXSplitGroup": "split", "AXLink": "a", "AXImage": "img", "AXMenuItem": "menuitem", "AXMenuBarItem": "menu",
+    "AXMenuBar": "menubar", "AXMenu": "menu", "AXTabGroup": "tabs", "AXWebArea": "webarea", "AXHeading": "h",
+    "AXComboBox": "combobox", "AXSlider": "slider", "AXDisclosureTriangle": "disclosure", "AXCell": "cell",
+    "AXRadioGroup": "radiogroup", "AXPopover": "popover", "AXSearchField": "search",
+]
+
+struct RefEntry: Codable { let path: [Int]; let role: String; let label: String }
+struct RefFile: Codable {
+    let pid: Int32; let app: String; let refs: [String: RefEntry]
+    var keys: [String: String]? = nil   // element identity key -> ref, so refs stay stable across snapshots
+    var text: String? = nil             // last emitted DOM, for diffs
+}
+
+var refs: [String: RefEntry] = [:]
+var nextRef = 1
+var out = ""
+var prevKeys: [String: String] = [:]
+var keys: [String: String] = [:]
+var keySeen: [String: Int] = [:]
+
+/// Stable ref: an element keeps its ref across snapshots as long as its identity
+/// (role, label, row text, identifier, and occurrence among identical ones) is unchanged.
+func stableRef(_ base: String) -> String {
+    let n = keySeen[base, default: 0]; keySeen[base] = n + 1
+    let key = "\(base)#\(n)"
+    let id = prevKeys[key] ?? { let r = String(nextRef); nextRef += 1; return r }()
+    keys[key] = id
+    return id
+}
+
+func clip(_ s: String, _ n: Int) -> String {
+    let t = s.replacingOccurrences(of: "\n", with: "⏎ ").trimmingCharacters(in: .whitespaces)
+    return t.count <= n ? t : String(t.prefix(n)) + "…(+\(t.count - n))"
+}
+func esc(_ s: String) -> String { s.replacingOccurrences(of: "\"", with: "'") }
+func label(_ r: Raw) -> String {
+    if !r.title.isEmpty { return r.title }
+    if !r.desc.isEmpty { return r.desc }
+    // window chrome buttons carry their meaning only in the subrole
+    if r.role == "AXButton", r.subrole.hasSuffix("Button") { return r.subrole.replacingOccurrences(of: "AX", with: "") }
+    return ""
+}
+func tag(_ r: Raw) -> String {
+    if r.subrole == "AXSearchField" { return "search" }
+    return TAG[r.role] ?? r.role.replacingOccurrences(of: "AX", with: "").lowercased()
+}
+func dropped(_ n: Node) -> Bool {
+    let r = n.raw
+    if DROP.contains(r.role) { return true }
+    if r.role == "AXImage" && label(r).isEmpty { return true }
+    if r.role == "AXMenuItem" { return label(r).isEmpty }   // closed menus have zero frames; empty title = separator
+    if r.role != "AXApplication" && r.frame.size == .zero && r.children.isEmpty && r.role != "AXStaticText" { return true }
+    return false
+}
+/// true if subtree contains nothing actionable — can be flattened to text.
+/// Nested rows (Notes wraps each list item in row > row) are merged into the outer row,
+/// which is the one that actually responds to selection.
+func textOnly(_ n: Node, inRow: Bool = false) -> Bool {
+    let rowCtx = inRow || n.raw.role == "AXRow"
+    for k in n.kids where !dropped(k) {
+        if rowCtx && k.raw.role == "AXRow" { if !textOnly(k, inRow: true) { return false }; continue }
+        if INTERACTIVE.contains(k.raw.role) || !textOnly(k, inRow: rowCtx) { return false }
+    }
+    return true
+}
+func texts(_ n: Node, _ acc: inout [String]) {
+    for k in n.kids where !dropped(k) {
+        if k.raw.role == "AXStaticText" {
+            let t = clip(k.raw.value.isEmpty ? k.raw.title : k.raw.value, 80)
+            if !t.isEmpty { acc.append(t) }
+        } else if k.raw.role == "AXImage" {
+            acc.append("[\(clip(label(k.raw), 40))]")
+        } else { texts(k, &acc) }
+    }
+}
+func line(_ d: Int, _ s: String) { out += String(repeating: "  ", count: d) + s + "\n" }
+
+func emit(_ n: Node, _ d: Int) {
+    if dropped(n) { return }
+    let r = n.raw
+    if r.role == "AXStaticText" {
+        let t = clip(r.value.isEmpty ? r.title : r.value, 160)
+        if !t.isEmpty { line(d, esc(t)) }
+        return
+    }
+    let lab = label(r)
+    let interactive = INTERACTIVE.contains(r.role) || r.subrole == "AXSearchField"
+    if !interactive && COLLAPSE.contains(r.role) && lab.isEmpty {
+        for k in n.kids { emit(k, d) }
+        if n.truncated > 0 { line(d, "<!-- \(n.truncated) more rows -->") }
+        return
+    }
+    var a = ""
+    if interactive {
+        var rowText = ""
+        if r.role == "AXRow" { var acc: [String] = []; texts(n, &acc); rowText = acc.joined(separator: " · ") }
+        let id = stableRef("\(r.role)|\(r.subrole)|\(lab)|\(rowText)|\(r.ident)")
+        refs[id] = RefEntry(path: n.path, role: r.role, label: lab)
+        a += " ref=\(id)"
+    }
+    if !lab.isEmpty { a += " label=\"\(esc(clip(lab, 60)))\"" }
+    if SHOW_VALUE.contains(r.role) || r.subrole == "AXSearchField" {
+        if !r.value.isEmpty { a += " value=\"\(esc(clip(r.value, r.role == "AXTextArea" ? 400 : 80)))\"" }
+        if !r.placeholder.isEmpty && r.value.isEmpty { a += " placeholder=\"\(esc(clip(r.placeholder, 40)))\"" }
+    }
+    if !r.enabled { a += " disabled" }
+    if r.focused { a += " focused" }
+    if r.selected { a += " selected" }
+    let t = tag(r)
+    let live = n.kids.filter { !dropped($0) }
+    if live.isEmpty && n.truncated == 0 { line(d, "<\(t)\(a)/>"); return }
+    if textOnly(n) && n.truncated == 0 {
+        var acc: [String] = []; texts(n, &acc)
+        let body = acc.joined(separator: " · ")
+        if body.isEmpty { line(d, "<\(t)\(a)/>") } else { line(d, "<\(t)\(a)>\(esc(clip(body, 200)))</\(t)>") }
+        return
+    }
+    line(d, "<\(t)\(a)>")
+    for k in n.kids { emit(k, d + 1) }
+    if n.truncated > 0 { line(d + 1, "<!-- \(n.truncated) more rows -->") }
+    line(d, "</\(t)>")
+}
+
+func emitRaw(_ n: Node, _ d: Int) {
+    let r = n.raw
+    var a = r.role
+    if !r.subrole.isEmpty { a += "/\(r.subrole)" }
+    if !r.title.isEmpty { a += " title=\"\(clip(r.title, 60))\"" }
+    if !r.desc.isEmpty { a += " desc=\"\(clip(r.desc, 60))\"" }
+    if !r.value.isEmpty { a += " value=\"\(clip(r.value, 60))\"" }
+    if !r.ident.isEmpty { a += " id=\(r.ident)" }
+    a += " @\(Int(r.frame.minX)),\(Int(r.frame.minY)) \(Int(r.frame.width))x\(Int(r.frame.height))"
+    line(d, a)
+    for k in n.kids { emitRaw(k, d + 1) }
+}
+
+let stateDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".axdom")
+let refPath = stateDir.appendingPathComponent("last.json")
+
+func snapshot(_ app: NSRunningApplication, diff: Bool = false, label what: String = "") {
+    let t0 = now()
+    let appEl = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(appEl, 2.0)
+    walked = 0; refs = [:]; out = ""; keys = [:]; keySeen = [:]
+    let prev = (try? Data(contentsOf: refPath)).flatMap { try? JSONDecoder().decode(RefFile.self, from: $0) }
+    let samePid = prev?.pid == app.processIdentifier
+    prevKeys = samePid ? (prev?.keys ?? [:]) : [:]
+    nextRef = (prevKeys.values.compactMap { Int($0) }.max() ?? 0) + 1
+    let root = build(appEl, [], 0)
+    let t1 = now()
+    if optRaw { emitRaw(root, 0) } else { emit(root, 0) }
+    try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+    let rf = RefFile(pid: app.processIdentifier, app: app.localizedName ?? "", refs: refs, keys: keys, text: out)
+    try? JSONEncoder().encode(rf).write(to: refPath)
+    var printed = out
+    if diff && samePid && !optFull, let old = prev?.text {
+        printed = diffText(old, out, what)
+    }
+    print(printed, terminator: "")
+    info(String(format: "snapshot %@: %d nodes walked in %.0fms, serialized in %.0fms, %d refs, %d chars (%d printed)",
+                app.localizedName ?? "?", walked, t1 - t0, now() - t1, refs.count, out.count, printed.count))
+}
+
+func indentOf(_ l: Substring) -> Int { l.prefix { $0 == " " }.count }
+
+/// Only what changed since the previous snapshot, with each change's parent elements as context.
+/// Falls back to the full DOM when most of the screen changed.
+func diffText(_ old: String, _ new: String, _ what: String) -> String {
+    let a = old.split(separator: "\n", omittingEmptySubsequences: false)
+    let b = new.split(separator: "\n", omittingEmptySubsequences: false)
+    let d = b.difference(from: a)
+    var removed: [Int] = [], inserted: [Int] = []
+    for c in d {
+        switch c {
+        case .remove(let o, _, _): removed.append(o)
+        case .insert(let o, _, _): inserted.append(o)
+        }
+    }
+    if removed.isEmpty && inserted.isEmpty { return "<!-- \(what): no visible change -->\n" }
+    if removed.count + inserted.count > b.count / 2 {
+        return "<!-- \(what): most of the UI changed, full DOM follows -->\n" + new
+    }
+    var res = "<!-- \(what): changes only (- gone, + new); refs not shown are unchanged and still valid -->\n"
+    for o in removed.sorted() where !a[o].trimmingCharacters(in: .whitespaces).isEmpty {
+        let l = String(a[o]); res += "-" + (l.count > 90 ? String(l.prefix(90)) + "…" : l) + "\n"
+    }
+    var shown = Set<Int>()
+    for o in inserted.sorted() {
+        if b[o].trimmingCharacters(in: .whitespaces).isEmpty { continue }
+        // parent chain as context
+        var ctx: [Int] = []
+        var ind = indentOf(b[o]); var j = o - 1
+        while j >= 0 && ind > 0 {
+            let ij = indentOf(b[j])
+            if ij < ind && b[j].hasPrefix(String(repeating: " ", count: ij) + "<") && !b[j].hasPrefix(String(repeating: " ", count: ij) + "</") {
+                ctx.append(j); ind = ij
+            }
+            j -= 1
+        }
+        for c in ctx.reversed() where !shown.contains(c) && !inserted.contains(c) { res += " " + b[c] + "\n"; shown.insert(c) }
+        res += "+" + b[o] + "\n"; shown.insert(o)
+    }
+    return res
+}
+
+// MARK: - Ref resolution
+
+func loadRefs() -> RefFile {
+    guard let d = try? Data(contentsOf: refPath), let rf = try? JSONDecoder().decode(RefFile.self, from: d)
+    else { die("no snapshot yet — run `axdom snapshot <App>` first") }
+    return rf
+}
+
+func resolve(_ ref: String) -> (AXUIElement, RefEntry, RefFile) {
+    let rf = loadRefs()
+    guard let e = rf.refs[ref] else { die("ref \(ref) is not in the current UI — run `axdom snapshot` to see it") }
+    var el = AXUIElementCreateApplication(rf.pid)
+    AXUIElementSetMessagingTimeout(el, 2.0)
+    for i in e.path {
+        guard let kids = getAttr(el, "AXChildren") as? [AXUIElement], i < kids.count
+        else { die("stale ref \(ref) — UI changed, re-snapshot") }
+        el = kids[i]
+    }
+    if (getAttr(el, "AXRole") as? String) != e.role { die("stale ref \(ref) — UI changed, re-snapshot") }
+    return (el, e, rf)
+}
+
+func focusedPid() -> Int32? {
+    let sys = AXUIElementCreateSystemWide()
+    guard let v = getAttr(sys, "AXFocusedApplication"), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+    var pid: pid_t = 0
+    AXUIElementGetPid(v as! AXUIElement, &pid)
+    return pid
+}
+
+/// Bring the app to the front before synthesizing input. macOS may refuse a background
+/// process's activate(), so also ask via AX, then verify — and refuse to send keystrokes
+/// if some other app would receive them.
+func activate(_ pid: Int32) {
+    if focusedPid() == pid { return }
+    let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "app"
+    AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXFrontmost" as CFString, kCFBooleanTrue)
+    NSRunningApplication(processIdentifier: pid)?.activate()
+    for _ in 0..<30 {
+        if focusedPid() == pid { usleep(80_000); return }
+        usleep(50_000)
+    }
+    die("could not bring \(name) to the front; refusing to send input to another app")
+}
+
+/// Insert text through the accessibility API (no keystrokes, works with the app in the
+/// background). Returns false if the element doesn't support it or the value didn't change.
+func axInsert(_ el: AXUIElement, _ text: String, atEnd: Bool) -> Bool {
+    var settable = DarwinBoolean(false)
+    guard AXUIElementIsAttributeSettable(el, "AXSelectedText" as CFString, &settable) == .success, settable.boolValue
+    else { return false }
+    let before = (getAttr(el, "AXValue") as? String) ?? ""
+    var t = text
+    if atEnd {
+        var r = CFRange(location: before.utf16.count, length: 0)
+        guard let rv = AXValueCreate(.cfRange, &r),
+              AXUIElementSetAttributeValue(el, "AXSelectedTextRange" as CFString, rv) == .success else { return false }
+        if before.hasSuffix("\n") && t.hasPrefix("\n") { t.removeFirst() }
+    }
+    guard AXUIElementSetAttributeValue(el, "AXSelectedText" as CFString, t as CFString) == .success else { return false }
+    for _ in 0..<10 {
+        usleep(50_000)
+        if ((getAttr(el, "AXValue") as? String) ?? "") != before { return true }
+    }
+    return false
+}
+
+// MARK: - Input synthesis
+
+func mouseClick(_ p: CGPoint) {
+    let src = CGEventSource(stateID: .hidSystemState)
+    for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(30_000)
+    }
+}
+
+func typeText(_ s: String) {
+    let src = CGEventSource(stateID: .hidSystemState)
+    let units = Array(s.utf16)
+    var i = 0
+    while i < units.count {
+        let chunk = Array(units[i..<min(i + 16, units.count)])
+        for down in [true, false] {
+            let ev = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)
+            chunk.withUnsafeBufferPointer { ev?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: $0.baseAddress) }
+            ev?.post(tap: .cghidEventTap)
+        }
+        i += 16
+        usleep(8_000)
+    }
+}
+
+let KEYCODES: [String: CGKeyCode] = [
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
+    "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25,
+    "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38,
+    "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47,
+    "return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "escape": 53, "esc": 53,
+    "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+    "forwarddelete": 117,
+]
+
+func pressKey(_ combo: String) {
+    var flags = CGEventFlags()
+    var key: CGKeyCode?
+    for part in combo.lowercased().split(separator: "+").map(String.init) {
+        switch part {
+        case "cmd", "command": flags.insert(.maskCommand)
+        case "shift": flags.insert(.maskShift)
+        case "alt", "opt", "option": flags.insert(.maskAlternate)
+        case "ctrl", "control": flags.insert(.maskControl)
+        default:
+            guard let k = KEYCODES[part] else { die("unknown key '\(part)'") }
+            key = k
+        }
+    }
+    guard let k = key else { die("no key in combo '\(combo)'") }
+    let src = CGEventSource(stateID: .hidSystemState)
+    for down in [true, false] {
+        let ev = CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: down)
+        ev?.flags = flags
+        ev?.post(tap: .cghidEventTap)
+        usleep(20_000)
+    }
+}
+
+func center(_ el: AXUIElement) -> CGPoint? {
+    let r = fetch(el)
+    guard r.frame.size != .zero else { return nil }
+    return CGPoint(x: r.frame.midX, y: r.frame.midY)
+}
+
+func actionNames(_ el: AXUIElement) -> [String] {
+    var names: CFArray?
+    AXUIElementCopyActionNames(el, &names)
+    return (names as? [String]) ?? []
+}
+
+func afterAction(_ pid: Int32, _ what: String, _ t0: Double) {
+    info(String(format: "%@ in %.0fms", what, now() - t0))
+    if optNoSnap { return }
+    usleep(350_000)
+    guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+    snapshot(app, diff: true, label: what)
+}
+
+// MARK: - Commands
+
+guard let cmd = args.first else {
+    die("usage: axdom apps | open <App> | snapshot <App> | click <ref> | set <ref> <text> | type <text> [--ref r] | key <combo> [--app A]")
+}
+args.removeFirst()
+
+switch cmd {
+case "apps":
+    for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular {
+        print("\(a.processIdentifier)\t\(a.localizedName ?? "?")\t\(a.bundleIdentifier ?? "")\(a.isActive ? "\t(active)" : "")")
+    }
+
+case "open":
+    guard let name = args.first else { die("usage: axdom open <App>") }
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-a", name]
+    try? p.run(); p.waitUntilExit()
+    for _ in 0..<50 { if findApp(name) != nil { break }; usleep(100_000) }
+    guard let app = findApp(name) else { die("could not open \(name)") }
+    usleep(600_000)
+    snapshot(app)
+
+case "snapshot":
+    guard let name = args.first ?? optApp, let app = findApp(name) else { die("app not running: \(args.first ?? "")") }
+    snapshot(app)
+
+case "click":
+    guard let ref = args.first else { die("usage: axdom click <ref>") }
+    let t0 = now()
+    let (el, e, rf) = resolve(ref)
+    var how = ""
+    if !optMouse && e.role == "AXRow"
+        && AXUIElementSetAttributeValue(el, "AXSelected" as CFString, kCFBooleanTrue) == .success {
+        how = "AXSelected"
+    } else if !optMouse && actionNames(el).contains("AXPress")
+        && AXUIElementPerformAction(el, "AXPress" as CFString) == .success {
+        how = "AXPress"
+    } else if let p = center(el) {
+        activate(rf.pid); mouseClick(p); how = "mouse@\(Int(p.x)),\(Int(p.y))"
+    } else { die("could not click ref \(ref)") }
+    afterAction(rf.pid, "click \(ref) via \(how)", t0)
+
+case "set":
+    guard args.count >= 2 else { die("usage: axdom set <ref> <text>") }
+    let t0 = now()
+    let (el, _, rf) = resolve(args[0])
+    let err = AXUIElementSetAttributeValue(el, "AXValue" as CFString, args[1] as CFString)
+    if err != .success { die("set failed (\(err.rawValue)) — try `type --ref`") }
+    afterAction(rf.pid, "set \(args[0])", t0)
+
+case "type":
+    // --ref N: insert into element N (at the end unless it is focused, then at the caret;
+    // override with --at end|caret). Without --ref: into the app's focused element.
+    guard let raw = args.first else { die("usage: axdom type <text> [--ref r] [--at end|caret]") }
+    let text = raw.replacingOccurrences(of: "\\n", with: "\n")
+    let t0 = now()
+    var pid: Int32
+    var target: AXUIElement?
+    if let r = optRef {
+        let (el, _, rf) = resolve(r); pid = rf.pid; target = el
+    } else {
+        pid = optApp.flatMap { findApp($0)?.processIdentifier } ?? loadRefs().pid
+        if let f = getAttr(AXUIElementCreateApplication(pid), "AXFocusedUIElement"), CFGetTypeID(f) == AXUIElementGetTypeID() {
+            target = (f as! AXUIElement)
+        }
+    }
+    var how = "keystrokes"
+    let focused = target.map { (getAttr($0, "AXFocused") as? Bool) ?? false } ?? false
+    let atEnd = optAt.map { $0 == "end" } ?? (optRef != nil && !focused)
+    if let el = target, axInsert(el, text, atEnd: atEnd) {
+        how = "AX insert" + (atEnd ? " at end" : " at caret")
+    } else {
+        activate(pid)
+        if let el = target, optRef != nil,
+           AXUIElementSetAttributeValue(el, "AXFocused" as CFString, kCFBooleanTrue) != .success, let p = center(el) {
+            mouseClick(p)
+        }
+        usleep(80_000)
+        let before = target.flatMap { getAttr($0, "AXValue") as? String }
+        typeText(text)
+        usleep(150_000)
+        if let el = target, let b = before, ((getAttr(el, "AXValue") as? String) ?? b) == b {
+            how = "keystrokes — WARNING: element value unchanged, text may not have landed"
+        }
+    }
+    afterAction(pid, "type \(text.count) chars via \(how)", t0)
+
+case "key":
+    guard let combo = args.first else { die("usage: axdom key <combo>") }
+    let t0 = now()
+    let pid = optApp.flatMap { findApp($0)?.processIdentifier } ?? loadRefs().pid
+    activate(pid)
+    pressKey(combo)
+    afterAction(pid, "key \(combo)", t0)
+
+// --- baseline (screenshot + coordinates), used only for benchmarking against the DOM approach ---
+case "shot":
+    // Full main display scaled to 1280px wide (what computer-use agents typically see).
+    // Image pixel coordinates are what `mouse` takes.
+    guard args.count >= 2, let app = findApp(args[0]) else { die("usage: axdom shot <App> <out.png>") }
+    let t0 = now()
+    activate(app.processIdentifier)
+    let screenW = NSScreen.screens.first?.frame.width ?? 1440
+    let screenH = NSScreen.screens.first?.frame.height ?? 900
+    let cap = Process(); cap.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    cap.arguments = ["-x", "-m", args[1]]; try? cap.run(); cap.waitUntilExit()
+    let width = 1280.0
+    let rs = Process(); rs.executableURL = URL(fileURLWithPath: "/usr/bin/sips")
+    rs.arguments = ["--resampleWidth", String(Int(width)), args[1]]
+    rs.standardOutput = FileHandle.nullDevice; try? rs.run(); rs.waitUntilExit()
+    try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+    try? JSONSerialization.data(withJSONObject: ["pid": app.processIdentifier, "x": 0, "y": 0, "scale": Double(screenW) / width])
+        .write(to: stateDir.appendingPathComponent("shot.json"))
+    info(String(format: "shot %dx%d px in %.0fms → %@", Int(width), Int(width * Double(screenH / screenW)), now() - t0, args[1]))
+
+case "mouse":
+    // click at window-relative point coordinates taken from the last `shot`
+    guard args.count >= 2, let px = Double(args[0]), let py = Double(args[1]),
+          let d = try? Data(contentsOf: stateDir.appendingPathComponent("shot.json")),
+          let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+          let pid = o["pid"] as? Int32 else { die("usage: axdom mouse <x> <y>   (after `axdom shot`)") }
+    let ox = (o["x"] as? Double) ?? 0, oy = (o["y"] as? Double) ?? 0, sc = (o["scale"] as? Double) ?? 1
+    activate(pid)
+    mouseClick(CGPoint(x: ox + px * sc, y: oy + py * sc))
+    info("mouse click at \(Int(px)),\(Int(py))")
+
+case "menu":
+    // progressive disclosure: `menu App` lists top-level menus, `menu App File` prints that menu.
+    // Its refs are added to the current snapshot's refs instead of replacing them.
+    guard let name = args.first, let app = findApp(name) else { die("usage: axdom menu <App> [MenuName]") }
+    let want = args.count > 1 ? args[1].lowercased() : nil
+    optMenus = true
+    let appEl = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(appEl, 2.0)
+    let prev = (try? Data(contentsOf: refPath)).flatMap { try? JSONDecoder().decode(RefFile.self, from: $0) }
+    let samePid = prev?.pid == app.processIdentifier
+    prevKeys = samePid ? (prev?.keys ?? [:]) : [:]
+    nextRef = (prevKeys.values.compactMap { Int($0) }.max() ?? 0) + 1
+    keys = [:]; keySeen = [:]; refs = [:]; out = ""
+    let root = build(appEl, [], 0)
+    guard let bar = root.kids.first(where: { $0.raw.role == "AXMenuBar" }) else { die("no menu bar") }
+    if let w = want {
+        guard let m = bar.kids.first(where: { $0.raw.title.lowercased() == w }) else {
+            die("no menu '\(args[1])'; menus: " + bar.kids.map { $0.raw.title }.filter { !$0.isEmpty }.joined(separator: ", "))
+        }
+        emit(m, 0)
+    } else {
+        out = "menus: " + bar.kids.map { $0.raw.title }.filter { !$0.isEmpty }.joined(separator: " | ") + "\n"
+    }
+    var mergedRefs = samePid ? (prev?.refs ?? [:]) : [:]
+    for (k, v) in refs { mergedRefs[k] = v }
+    var mergedKeys = samePid ? (prev?.keys ?? [:]) : [:]
+    for (k, v) in keys { mergedKeys[k] = v }
+    try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+    try? JSONEncoder().encode(RefFile(pid: app.processIdentifier, app: app.localizedName ?? "", refs: mergedRefs,
+                                      keys: mergedKeys, text: samePid ? prev?.text : nil)).write(to: refPath)
+    print(out, terminator: "")
+
+default:
+    die("unknown command \(cmd)")
+}

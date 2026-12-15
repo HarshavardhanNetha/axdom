@@ -1,0 +1,6 @@
+bin/
+bench/tools/node_modules/
+bench/logs/
+bench/transcripts/
+.venv/
+__pycache__/

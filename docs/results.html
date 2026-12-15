@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>axdom Benchmark Results</title>
+<style>
+:root {
+  color-scheme: light;
+  --surface-0: #f4f3ef; --surface-1: #fcfcfb; --border: #e3e1da;
+  --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #7b7a74;
+  --grid: #ebe9e3; --accent: #2a78d6;
+  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4;
+  --good-bg: #e3f3ea; --good-fg: #0d6b3b; --bad-bg: #fbe7e5; --bad-fg: #a3261f; --mid-bg: #fdf1d6; --mid-fg: #7a5200;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --surface-0: #121211; --surface-1: #1a1a19; --border: #2e2d2a;
+    --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
+    --grid: #2a2927; --accent: #3987e5;
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181;
+    --good-bg: #13301f; --good-fg: #7fd6a3; --bad-bg: #3a1714; --bad-fg: #f19a92; --mid-bg: #342a10; --mid-fg: #e9c46a;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-0: #121211; --surface-1: #1a1a19; --border: #2e2d2a;
+  --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
+  --grid: #2a2927; --accent: #3987e5;
+  --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181;
+  --good-bg: #13301f; --good-fg: #7fd6a3; --bad-bg: #3a1714; --bad-fg: #f19a92; --mid-bg: #342a10; --mid-fg: #e9c46a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--surface-0); color: var(--text-primary);
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 40px 16px 80px; }
+header h1 { font-size: 30px; line-height: 1.2; margin: 0 0 6px; letter-spacing: -0.01em; }
+header p { margin: 0; color: var(--text-secondary); max-width: 720px; }
+.meta { margin-top: 10px; font-size: 13px; color: var(--text-muted); }
+h2 { font-size: 20px; margin: 44px 0 6px; }
+h3 { font-size: 15px; margin: 0 0 2px; }
+.lede { color: var(--text-secondary); margin: 0 0 16px; max-width: 760px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 24px; }
+.tile .k { font-size: 13px; color: var(--text-secondary); }
+.tile .v { font-size: 30px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.tile .s { font-size: 13px; color: var(--text-muted); }
+.charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.chart .sub { font-size: 13px; color: var(--text-muted); margin-bottom: 10px; }
+.bars { display: grid; gap: 8px; }
+.bar { display: grid; grid-template-columns: 112px 1fr 64px; align-items: center; gap: 10px; font-size: 13px; }
+.bar .name { color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar .track { position: relative; height: 18px; border-left: 1px solid var(--grid); }
+.bar .fill { position: absolute; left: 0; top: 2px; bottom: 2px; border-radius: 0 4px 4px 0; min-width: 2px; }
+.bar .val { font-variant-numeric: tabular-nums; color: var(--text-primary); }
+.bar:hover .fill { filter: brightness(1.08); }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--text-secondary); margin: 0 0 12px; }
+.tablewrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { color: var(--text-secondary); font-weight: 600; }
+td.task { white-space: normal; min-width: 180px; }
+.pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-weight: 600; margin-right: 6px; }
+.p-good { background: var(--good-bg); color: var(--good-fg); }
+.p-mid { background: var(--mid-bg); color: var(--mid-fg); }
+.p-bad { background: var(--bad-bg); color: var(--bad-fg); }
+.dim { color: var(--text-muted); }
+ul.notes { margin: 8px 0 0; padding-left: 20px; color: var(--text-secondary); }
+ul.notes li { margin: 4px 0; }
+.timeline { display: grid; gap: 10px; }
+.step { display: grid; grid-template-columns: 92px 1fr; gap: 14px; }
+.step .when { font-weight: 650; color: var(--accent); font-size: 13px; padding-top: 2px; }
+.step p { margin: 0; color: var(--text-secondary); }
+#tip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.12); display: none; z-index: 10; }
+.toggle { float: right; font: inherit; font-size: 13px; background: var(--surface-1); color: var(--text-secondary);
+  border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+body.shot main { max-width: 1040px; padding: 28px 28px 24px; }
+body.shot main > *:not(#shot-head):not(.keep) { display: none !important; }
+body.shot .toggle, body.shot #tiles { display: none !important; }
+#shot-head h1 { font-size: 24px; margin: 0 0 4px; }
+#shot-head p { margin: 0 0 16px; color: var(--text-secondary); font-size: 14px; }
+#shot-head .src { margin-top: 14px; font-size: 12px; color: var(--text-muted); }
+@media (max-width: 760px) {
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .charts { grid-template-columns: minmax(0, 1fr); }
+  .bar { grid-template-columns: 92px 1fr 56px; }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <button class="toggle" id="theme">Theme</button>
+  <h1>axdom benchmark results</h1>
+  <p>axdom turns a native Mac app's accessibility tree into a compact, DOM-like text view that an AI agent can read and act on by reference, instead of looking at screenshots. These are the results of testing it against screenshot-based control and two existing accessibility tools.</p>
+  <div class="meta">Model: Claude Sonnet via <code>claude -p</code>, same harness for every approach. Generated by <code>bench/report.py</code> from <code>bench/results/</code>.</div>
+</header>
+
+<div class="tiles" id="tiles"></div>
+
+<section id="held-section">
+<h2>Held-out test: 10 new macOSWorld tasks</h2>
+<p class="lede">Ten tasks from macOSWorld (NeurIPS 2025) that no version of axdom had seen, picked before any run and graded by the benchmark's own AppleScript checks. axdom v0.2 against a screenshot-only agent, alternating task by task, 3 runs each.</p>
+<div class="capture" id="cap-held-charts"><div class="legend" id="legend-held"></div>
+<div class="charts">
+  <div class="card chart"><h3>Tasks completed</h3><div class="sub">out of 30 runs</div><div class="bars" id="h-success"></div></div>
+  <div class="card chart"><h3>Median input tokens per task</h3><div class="sub">thousands, lower is better</div><div class="bars" id="h-tokens"></div></div>
+  <div class="card chart"><h3>Median time per task</h3><div class="sub">seconds, lower is better</div><div class="bars" id="h-time"></div></div>
+  <div class="card chart"><h3>Total cost of 30 runs</h3><div class="sub">USD at API prices, lower is better</div><div class="bars" id="h-cost"></div></div>
+</div></div>
+<h3 style="margin:20px 0 8px">Per task</h3>
+<div class="capture" id="cap-held-table"><div class="card tablewrap"><table id="t-held"></table></div></div>
+</section>
+
+<h2>Round 1: first 10 macOSWorld tasks (corrected)</h2>
+<p class="lede">The first macOSWorld round, with four approaches. axdom v0.2 was built after seeing these results, so its score here is optimistic; the held-out test above is the fair one. Corrected on 15 December 2026: see the note below.</p>
+<div class="capture" id="cap-r1-charts"><div class="legend" id="legend-mw"></div>
+<div class="charts">
+  <div class="card chart"><h3>Tasks completed</h3><div class="sub">out of 30 runs</div><div class="bars" id="c-success"></div></div>
+  <div class="card chart"><h3>Median input tokens per task</h3><div class="sub">thousands, lower is better</div><div class="bars" id="c-tokens"></div></div>
+  <div class="card chart"><h3>Median time per task</h3><div class="sub">seconds, lower is better</div><div class="bars" id="c-time"></div></div>
+  <div class="card chart"><h3>Total cost of 30 runs</h3><div class="sub">USD at API prices, lower is better</div><div class="bars" id="c-cost"></div></div>
+</div></div>
+<h3 style="margin:20px 0 8px">Per task</h3>
+<p class="lede">Each cell: runs passed out of 3, median input tokens, median time. Tasks marked * use an adapted grader, because the original one can't pass on this macOS version.</p>
+<div class="capture" id="cap-r1-table"><div class="card tablewrap"><table id="t-mw"></table></div></div>
+
+<h2>Correction, 15 December 2026</h2>
+<div class="card"><p style="margin:0 0 8px;color:var(--text-secondary)">An earlier version of this page misreported round 1 because of bugs in the benchmark harness (not in axdom). All were fixed and the affected runs were redone.</p>
+<ul class="notes">
+  <li><b>Calculator started solved.</b> Calculator reopens showing its last result, and the harness checked "is the task already done?" before opening it. axdom runs found 160 × 9 = 1,440 already on screen and passed in 2 turns. The check now runs with Calculator open and cleared, and every approach's Calculator runs were redone.</li>
+  <li><b>The screenshot baseline was not screenshot-only.</b> Its typing and key commands returned accessibility diffs and typed through accessibility. It now runs through a wrapper that allows only screenshots, clicks, real keystrokes and key presses, with no accessibility output. All its runs were redone.</li>
+  <li><b>The screenshot baseline was then over-restricted.</b> axdom's safety check, which refuses input when the target app isn't in front, also blocked the screenshot agent whenever a helper window held focus (Pages' document picker, popovers). A real computer-use agent clicks whatever is on screen, so the screenshot baseline now skips that check, and the affected runs were redone. axdom's own approach keeps it.</li>
+  <li>Effect on round 1: the clean screenshot baseline passed 26/30 (first reported 24/30) and used far more tokens (median 45.4k, first reported 25.3k). axdom's token advantage is larger than first reported; on success, screenshots and axdom v0.1 are close.</li>
+</ul></div>
+
+<h2>Earlier rounds: Notes tasks</h2>
+<p class="lede">Seven Apple Notes tasks written during development, 3 runs each. axdom v0.1 was tuned on these, so they show what the design can do, not a fair comparison. These runs predate the screenshot-baseline fix.</p>
+<div class="card tablewrap"><table id="t-notes"></table></div>
+
+<h2>How we got here</h2>
+<div class="card timeline">
+  <div class="step"><div class="when">Spike</div><p>Swift CLI that snapshots an app's accessibility tree as HTML-like text with <code>ref=N</code> handles, and clicks or types by ref. A Notes snapshot is about 2.5 KB (~700 tokens) and takes about 100 ms.</p></div>
+  <div class="step"><div class="when">v1 → v2</div><p>DOM agents were cheaper but failed 4 of 12 runs: typed text went to the wrong app. Fixed by inserting text through the accessibility API and checking it landed.</p></div>
+  <div class="step"><div class="when">v3</div><p>Only what changed is sent after each action, refs stay stable, menus load on demand.</p></div>
+  <div class="step"><div class="when">v4</div><p>Added Peekaboo and Vercel's agent-desktop for comparison. axdom used about 6× fewer tokens than both.</p></div>
+  <div class="step"><div class="when">macOSWorld</div><p>Round 1 on benchmark tasks exposed two weak spots (formatted titles, tables). v0.2 added keystroke typing, text selection, full-text reads and multi-key presses. The held-out round tests v0.2 on tasks it has never seen.</p></div>
+</div>
+
+<h2>Caveats</h2>
+<div class="card"><ul class="notes">
+  <li>Small samples: 10 tasks × 3 runs per round, one model (Claude Sonnet), one Mac (macOS 27).</li>
+  <li>The screenshot baseline is a minimal shot-and-click loop at 1280px, not a polished product.</li>
+  <li>Round 1 runs were made over several days, not all interleaved. The held-out round alternates approaches task by task.</li>
+  <li>macOSWorld numbers here use a host-safe subset with our own setup and cleanup, so they are not comparable to the official leaderboard. Two round-1 graders were adapted for current macOS (see <code>bench/THIRD_PARTY.md</code>).</li>
+  <li>agent-desktop and Peekaboo default to background-only, verified input, which costs turns; axdom brings the app to the front when it needs to.</li>
+</ul></div>
+</main>
+<div id="tip"></div>
+<script>
+const DATA = {"labels": {"dom2": "axdom v0.2", "screenshot": "Screenshot", "agent-desktop": "agent-desktop", "dom": "axdom v0.1", "peekaboo": "Peekaboo"}, "order": ["dom2", "screenshot", "agent-desktop", "dom", "peekaboo"], "mw": {"summary": {"dom2": {"n": 30, "ok": 29, "score": 97, "tok": 32.7, "tok_mean": 59.8, "time": 18, "turns": 8.0, "cost": 1.27}, "screenshot": {"n": 30, "ok": 26, "score": 92, "tok": 45.4, "tok_mean": 69.0, "time": 17, "turns": 11.9, "cost": 1.63}, "agent-desktop": {"n": 30, "ok": 21, "score": 76, "tok": 111.1, "tok_mean": 157.9, "time": 32, "turns": 12, "cost": 2.48}, "dom": {"n": 30, "ok": 24, "score": 86, "tok": 18.3, "tok_mean": 42.1, "time": 12, "turns": 6, "cost": 1.03}}, "tasks": [{"task": "Notes: note with formatted title", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 27, "time": 18}, "screenshot": {"ok": 0, "n": 3, "tok": 28, "time": 13}, "agent-desktop": {"ok": 1, "n": 3, "tok": 33, "time": 12}, "dom": {"ok": 0, "n": 3, "tok": 13, "time": 8}}}, {"task": "Notes: bulleted grocery list", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 53, "time": 23}, "screenshot": {"ok": 3, "n": 3, "tok": 51, "time": 28}, "agent-desktop": {"ok": 3, "n": 3, "tok": 132, "time": 31}, "dom": {"ok": 3, "n": 3, "tok": 18, "time": 12}}}, {"task": "Notes: 2\u00d72 table", "cells": {"dom2": {"ok": 2, "n": 3, "tok": 250, "time": 86}, "screenshot": {"ok": 2, "n": 3, "tok": 55, "time": 24}, "agent-desktop": {"ok": 1, "n": 3, "tok": 415, "time": 76}, "dom": {"ok": 1, "n": 3, "tok": 165, "time": 115}}}, {"task": "Reminders: create list", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 19, "time": 10}, "screenshot": {"ok": 3, "n": 3, "tok": 55, "time": 18}, "agent-desktop": {"ok": 2, "n": 3, "tok": 77, "time": 55}, "dom": {"ok": 3, "n": 3, "tok": 18, "time": 10}}}, {"task": "Reminders: create and complete", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 50, "time": 18}, "screenshot": {"ok": 3, "n": 3, "tok": 24, "time": 10}, "agent-desktop": {"ok": 3, "n": 3, "tok": 285, "time": 50}, "dom": {"ok": 3, "n": 3, "tok": 56, "time": 19}}}, {"task": "Pages: 8\u00d76 table", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 78, "time": 44}, "screenshot": {"ok": 3, "n": 3, "tok": 131, "time": 44}, "agent-desktop": {"ok": 0, "n": 3, "tok": 339, "time": 110}, "dom": {"ok": 3, "n": 3, "tok": 33, "time": 23}}}, {"task": "Keynote: 4:3 slide", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 48, "time": 26}, "screenshot": {"ok": 3, "n": 3, "tok": 54, "time": 23}, "agent-desktop": {"ok": 3, "n": 3, "tok": 149, "time": 62}, "dom": {"ok": 3, "n": 3, "tok": 32, "time": 15}}}, {"task": "Maps: open settings", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 15, "time": 9}, "screenshot": {"ok": 3, "n": 3, "tok": 42, "time": 17}, "agent-desktop": {"ok": 2, "n": 3, "tok": 11, "time": 9}, "dom": {"ok": 3, "n": 3, "tok": 11, "time": 7}}}, {"task": "Music: crossfade panel *", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 21, "time": 12}, "screenshot": {"ok": 3, "n": 3, "tok": 25, "time": 10}, "agent-desktop": {"ok": 3, "n": 3, "tok": 15, "time": 13}, "dom": {"ok": 2, "n": 3, "tok": 17, "time": 11}}}, {"task": "Calculator: 160 \u00d7 9 *", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 17, "time": 14}, "screenshot": {"ok": 3, "n": 3, "tok": 34, "time": 17}, "agent-desktop": {"ok": 3, "n": 3, "tok": 29, "time": 16}, "dom": {"ok": 3, "n": 3, "tok": 11, "time": 8}}}], "arms": ["dom2", "screenshot", "agent-desktop", "dom"]}, "held": {"summary": {"dom2": {"n": 30, "ok": 23, "score": 85, "tok": 36.4, "tok_mean": 61.0, "time": 19, "turns": 8.6, "cost": 1.25}, "screenshot": {"n": 30, "ok": 25, "score": 89, "tok": 50.2, "tok_mean": 93.2, "time": 20, "turns": 14.8, "cost": 2.1}}, "tasks": [{"task": "Notes: five titled notes", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 57, "time": 26}, "screenshot": {"ok": 3, "n": 3, "tok": 264, "time": 88}}}, {"task": "Notes: checklist of 5 IPs", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 41, "time": 20}, "screenshot": {"ok": 3, "n": 3, "tok": 51, "time": 20}}}, {"task": "Notes: 2\u00d72 IATA/ICAO table", "cells": {"dom2": {"ok": 0, "n": 3, "tok": 23, "time": 11}, "screenshot": {"ok": 0, "n": 3, "tok": 16, "time": 11}}}, {"task": "Reminders: mark \u201ccall him\u201d done", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 34, "time": 11}, "screenshot": {"ok": 3, "n": 3, "tok": 15, "time": 7}}}, {"task": "Reminders: create a reminder", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 14, "time": 8}, "screenshot": {"ok": 3, "n": 3, "tok": 23, "time": 10}}}, {"task": "Keynote: add 3 slides, go to 2", "cells": {"dom2": {"ok": 2, "n": 3, "tok": 247, "time": 44}, "screenshot": {"ok": 3, "n": 3, "tok": 46, "time": 24}}}, {"task": "Music: volume to 50%", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 64, "time": 27}, "screenshot": {"ok": 3, "n": 3, "tok": 44, "time": 16}}}, {"task": "Notes: titled note \u201cMeeting Minutes\u201d", "cells": {"dom2": {"ok": 0, "n": 3, "tok": 35, "time": 19}, "screenshot": {"ok": 1, "n": 3, "tok": 50, "time": 19}}}, {"task": "Pages: two empty tables", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 93, "time": 22}, "screenshot": {"ok": 3, "n": 3, "tok": 119, "time": 44}}}, {"task": "Contacts: add a contact", "cells": {"dom2": {"ok": 3, "n": 3, "tok": 31, "time": 14}, "screenshot": {"ok": 3, "n": 3, "tok": 170, "time": 37}}}], "arms": ["dom2", "screenshot"]}, "peek": {"n": 8, "ok": 5, "score": 69, "tok": 212.5, "tok_mean": 203.1, "time": 68, "turns": 20.9, "cost": 0.96}, "notes": {"summary": {"screenshot": {"n": 21, "ok": 21, "score": 100, "tok": 24.7, "tok_mean": 30.1, "time": 12, "turns": 6.6, "cost": 0.63}, "agent-desktop": {"n": 21, "ok": 20, "score": 95, "tok": 67.4, "tok_mean": 98.1, "time": 19, "turns": 8.7, "cost": 1.25}, "dom": {"n": 21, "ok": 21, "score": 100, "tok": 14.2, "tok_mean": 15.7, "time": 8, "turns": 3.6, "cost": 0.34}, "peekaboo": {"n": 21, "ok": 21, "score": 100, "tok": 53.7, "tok_mean": 102.5, "time": 19, "turns": 11.9, "cost": 1.47}}, "tasks": [{"task": "Create note", "cells": {"screenshot": {"ok": 3, "n": 3, "tok": 8, "time": 7}, "agent-desktop": {"ok": 3, "n": 3, "tok": 28, "time": 10}, "dom": {"ok": 3, "n": 3, "tok": 12, "time": 8}, "peekaboo": {"ok": 3, "n": 3, "tok": 15, "time": 10}}}, {"task": "Append to note", "cells": {"screenshot": {"ok": 3, "n": 3, "tok": 39, "time": 17}, "agent-desktop": {"ok": 3, "n": 3, "tok": 73, "time": 19}, "dom": {"ok": 3, "n": 3, "tok": 23, "time": 14}, "peekaboo": {"ok": 3, "n": 3, "tok": 38, "time": 16}}}, {"task": "Read a note", "cells": {"screenshot": {"ok": 3, "n": 3, "tok": 19, "time": 9}, "agent-desktop": {"ok": 3, "n": 3, "tok": 19, "time": 6}, "dom": {"ok": 3, "n": 3, "tok": 7, "time": 6}, "peekaboo": {"ok": 3, "n": 3, "tok": 24, "time": 10}}}, {"task": "Delete note", "cells": {"screenshot": {"ok": 3, "n": 3, "tok": 19, "time": 12}, "agent-desktop": {"ok": 2, "n": 3, "tok": 240, "time": 50}, "dom": {"ok": 3, "n": 3, "tok": 12, "time": 8}, "peekaboo": {"ok": 3, "n": 3, "tok": 89, "time": 22}}}, {"task": "Find 1 note among 60", "cells": {"screenshot": {"ok": 3, "n": 3, "tok": 19, "time": 11}, "agent-desktop": {"ok": 3, "n": 3, "tok": 6, "time": 7}, "dom": {"ok": 3, "n": 3, "tok": 14, "time": 9}, "peekaboo": {"ok": 3, "n": 3, "tok": 384, "time": 81}}}, {"task": "New folder", "cells": {"screenshot": {"ok": 3, "n": 3, "tok": 35, "time": 12}, "agent-desktop": {"ok": 3, "n": 3, "tok": 57, "time": 16}, "dom": {"ok": 3, "n": 3, "tok": 20, "time": 12}, "peekaboo": {"ok": 3, "n": 3, "tok": 137, "time": 32}}}, {"task": "Pin via menu", "cells": {"screenshot": {"ok": 3, "n": 3, "tok": 72, "time": 24}, "agent-desktop": {"ok": 3, "n": 3, "tok": 110, "time": 25}, "dom": {"ok": 3, "n": 3, "tok": 18, "time": 8}, "peekaboo": {"ok": 3, "n": 3, "tok": 54, "time": 17}}}], "arms": ["screenshot", "agent-desktop", "dom", "peekaboo"]}};
+const L = DATA.labels, ORDER = DATA.order;
+const color = a => `var(--series-${ORDER.indexOf(a) + 1})`;
+const $ = id => document.getElementById(id);
+const tip = $("tip");
+function showTip(e, html) { tip.innerHTML = html; tip.style.display = "block";
+  const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8); tip.style.left = x + "px"; tip.style.top = (e.clientY + 14) + "px"; }
+function hideTip() { tip.style.display = "none"; }
+
+function legend(el, arms) {
+  el.innerHTML = arms.map(a => `<span><span class="swatch" style="background:${color(a)}"></span>${L[a]}</span>`).join("");
+}
+function bars(el, block, arms, val, fmt, max) {
+  const vals = arms.map(a => val(block.summary[a]));
+  const m = max || Math.max(...vals) * 1.08;
+  el.innerHTML = arms.map((a, i) => `<div class="bar" data-a="${a}">
+      <div class="name">${L[a]}</div>
+      <div class="track"><div class="fill" style="width:${(vals[i] / m * 100).toFixed(1)}%;background:${color(a)}"></div></div>
+      <div class="val">${fmt(vals[i])}</div></div>`).join("");
+  el.querySelectorAll(".bar").forEach(b => {
+    const s = block.summary[b.dataset.a];
+    b.addEventListener("mousemove", e => showTip(e, `<b>${L[b.dataset.a]}</b><br>${s.ok}/${s.n} passed · mean score ${s.score}<br>median ${s.tok}k tokens (mean ${s.tok_mean}k)<br>median ${s.time}s · ${s.turns} turns · $${s.cost.toFixed(2)}`));
+    b.addEventListener("mouseleave", hideTip);
+  });
+}
+function chartSet(prefix, block) {
+  const arms = block.arms, n = Math.max(...arms.map(a => block.summary[a].n));
+  bars($(prefix + "-success"), block, arms, s => s.ok, v => `${v}/${n}`, n);
+  bars($(prefix + "-tokens"), block, arms, s => s.tok, v => `${v}k`);
+  bars($(prefix + "-time"), block, arms, s => s.time, v => `${v}s`);
+  bars($(prefix + "-cost"), block, arms, s => s.cost, v => `$${v.toFixed(2)}`);
+}
+function pill(ok, n) {
+  const cls = ok === n ? "p-good" : ok === 0 ? "p-bad" : "p-mid";
+  return `<span class="pill ${cls}">${ok}/${n}</span>`;
+}
+function table(el, block, arms) {
+  let h = `<thead><tr><th>Task</th>${arms.map(a => `<th><span class="swatch" style="background:${color(a)}"></span>${L[a]}</th>`).join("")}</tr></thead><tbody>`;
+  for (const row of block.tasks) {
+    h += `<tr><td class="task">${row.task}</td>` + arms.map(a => {
+      const c = row.cells[a];
+      return c ? `<td>${pill(c.ok, c.n)}<span class="dim">${c.tok}k · ${c.time}s</span></td>` : `<td class="dim">–</td>`;
+    }).join("") + `</tr>`;
+  }
+  h += `<tr><th>All tasks</th>` + arms.map(a => {
+    const s = block.summary[a];
+    return s ? `<th>${pill(s.ok, s.n)}<span class="dim">${s.tok}k · ${s.time}s · $${s.cost.toFixed(2)}</span></th>` : `<th>–</th>`;
+  }).join("") + `</tr></tbody>`;
+  el.innerHTML = h;
+}
+
+const M = DATA.mw.summary, H = DATA.held && DATA.held.summary;
+const tiles = H && H.dom2 && H.screenshot ? [
+  ["Held-out: axdom v0.2", `${H.dom2.ok}/${H.dom2.n}`, `screenshots ${H.screenshot.ok}/${H.screenshot.n}`],
+  ["Held-out median tokens", `${H.dom2.tok}k`, `screenshots ${H.screenshot.tok}k`],
+  ["Held-out median time", `${H.dom2.time}s`, `screenshots ${H.screenshot.time}s`],
+  ["vs agent-desktop (round 1)", `${(M["agent-desktop"].tok / M.dom.tok).toFixed(1)}× fewer`, "median tokens, axdom v0.1"],
+] : [
+  ["axdom v0.2 success (round 1)", `${M.dom2.ok}/${M.dom2.n}`, `screenshots ${M.screenshot.ok}/${M.screenshot.n}`],
+  ["axdom v0.1 median tokens", `${M.dom.tok}k`, `screenshots ${M.screenshot.tok}k`],
+  ["axdom v0.1 median time", `${M.dom.time}s`, `screenshots ${M.screenshot.time}s`],
+  ["vs agent-desktop", `${(M["agent-desktop"].tok / M.dom.tok).toFixed(1)}× fewer`, "median tokens, axdom v0.1"],
+];
+$("tiles").innerHTML = tiles.map(([k, v, s]) => `<div class="card tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("");
+
+if (DATA.held) {
+  legend($("legend-held"), DATA.held.arms); chartSet("h", DATA.held); table($("t-held"), DATA.held, DATA.held.arms);
+} else { $("held-section").style.display = "none"; }
+legend($("legend-mw"), DATA.mw.arms); chartSet("c", DATA.mw);
+table($("t-mw"), DATA.mw, DATA.mw.arms);
+table($("t-notes"), DATA.notes, DATA.notes.arms);
+
+const only = new URLSearchParams(location.search).get("only");
+if (only) {
+  const CAP = {
+    "held-charts": ["axdom vs screenshots on 10 unseen macOSWorld tasks", "Same model (Claude Sonnet), same harness, 3 runs per task, graded by the benchmark's own checks."],
+    "held-table": ["Per task: 10 unseen macOSWorld tasks", "Runs passed out of 3 · median input tokens · median time."],
+    "r1-charts": ["Round 1: axdom vs screenshots vs agent-desktop", "10 macOSWorld tasks × 3 runs. axdom v0.2 was built after seeing these tasks."],
+    "r1-table": ["Round 1 per task", "Runs passed out of 3 · median input tokens · median time. * adapted grader."],
+  }[only] || [only, ""];
+  const el = document.getElementById("cap-" + only);
+  const main = document.querySelector("main");
+  const head = document.createElement("div"); head.id = "shot-head";
+  head.innerHTML = `<h1>${CAP[0]}</h1><p>${CAP[1]}</p>`;
+  main.prepend(head);
+  if (el) { el.classList.add("keep"); main.appendChild(el); }
+  const src = document.createElement("div"); src.className = "keep"; src.id = "shot-src";
+  src.innerHTML = `<p style="margin:14px 0 0;font-size:12px;color:var(--text-muted)">github.com/HarshavardhanNetha/axdom · macOSWorld tasks: showlab/macosworld (CC BY-NC 4.0)</p>`;
+  main.appendChild(src);
+  document.body.classList.add("shot");
+}
+const root = document.documentElement;
+try { const t = localStorage.getItem("axdom-theme"); if (t) root.dataset.theme = t; } catch (e) {}
+const qt = new URLSearchParams(location.search).get("theme");
+if (qt === "dark" || qt === "light") root.dataset.theme = qt;
+$("theme").addEventListener("click", () => {
+  const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  root.dataset.theme = dark ? "light" : "dark";
+  try { localStorage.setItem("axdom-theme", root.dataset.theme); } catch (e) {}
+});
+</script>
+</body>
+</html>
