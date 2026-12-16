@@ -459,16 +459,20 @@ func mouseClick(_ p: CGPoint) {
 }
 
 func typeText(_ s: String) {
-    // Newlines and tabs go out as real Return/Tab key presses, so the app reacts to them
-    // (new list item, next table cell, title -> body) instead of receiving a raw character.
-    var buf = ""
+    // One event per character, like a person typing. Newlines and tabs go out as real Return/Tab
+    // presses so the app reacts (new list item, next table cell, title -> body).
+    // Multi-character events right after an app creates a field (e.g. Notes' cmd+n) can be dropped
+    // whole: the field isn't ready yet. So the first few characters go slower.
+    var n = 0
     for ch in s {
         if ch == "\n" || ch == "\t" {
-            if !buf.isEmpty { typeChunk(buf); buf = "" }
             pressKey(ch == "\n" ? "return" : "tab"); usleep(30_000)
-        } else { buf.append(ch) }
+        } else {
+            typeChunk(String(ch))
+            usleep(n < 3 ? 40_000 : 6_000)
+        }
+        n += 1
     }
-    if !buf.isEmpty { typeChunk(buf) }
 }
 
 func typeChunk(_ s: String) {
@@ -483,7 +487,7 @@ func typeChunk(_ s: String) {
             ev?.post(tap: .cghidEventTap)
         }
         i += 16
-        usleep(8_000)
+        if i < units.count { usleep(8_000) }
     }
 }
 
@@ -624,12 +628,21 @@ case "type":
             var r = CFRange(location: v.utf16.count, length: 0)
             if let rv = AXValueCreate(.cfRange, &r) { AXUIElementSetAttributeValue(el, "AXSelectedTextRange" as CFString, rv) }
         }
-        usleep(80_000)
+        usleep(150_000)  // let a just-created or just-focused field get ready for input
         let before = target.flatMap { getAttr($0, "AXValue") as? String }
         typeText(text)
         usleep(150_000)
-        if let el = target, let b = before, ((getAttr(el, "AXValue") as? String) ?? b) == b {
-            how = "keystrokes — WARNING: element value unchanged, text may not have landed"
+        if let el = target, let b = before {
+            let after = (getAttr(el, "AXValue") as? String) ?? b
+            // Check every typed line landed (skip text with tabs: those fill other fields or table cells).
+            let lines = text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+            let missing = text.contains("\t") ? [] : lines.filter { !after.contains($0) }
+            if after == b {
+                how = "keystrokes — WARNING: element value unchanged, text may not have landed"
+            } else if !missing.isEmpty {
+                how = "keystrokes — WARNING: only part of the text landed; missing: " +
+                      missing.map { "'\(clip($0, 40))'" }.joined(separator: ", ")
+            }
         }
     }
     afterAction(pid, "type \(text.count) chars via \(how)", t0)
