@@ -45,6 +45,8 @@ let optApp = option("--app")
 let optAt = option("--at")
 let optKeys = flag("--keys")
 let optNth = Int(option("--nth") ?? "") ?? 1
+let optWeb = flag("--web")      // force Chromium accessibility on (any app, e.g. a Chromium browser)
+let optNoWeb = flag("--no-web") // never touch it, even for Electron apps
 let maxDepth = 60
 let maxNodes = 5000
 
@@ -312,10 +314,72 @@ func emitRaw(_ n: Node, _ d: Int) {
 let stateDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".axdom")
 let refPath = stateDir.appendingPathComponent("last.json")
 
-func snapshot(_ app: NSRunningApplication, diff: Bool = false, label what: String = "") {
+// MARK: - Web content in Electron (and, with --web, Chromium) apps
+//
+// Chromium builds its accessibility tree lazily, so an Electron app can expose nothing but its window
+// buttons until an assistive tool asks. Electron documents the AXManualAccessibility attribute for
+// exactly this (docs/tutorial/accessibility.md). It costs the app some performance, so it is set only
+// for the target app, once per process (remembered by pid + launch time), and left on for its lifetime.
+
+let webStatePath = stateDir.appendingPathComponent("web.json")
+
+func isElectron(_ app: NSRunningApplication) -> Bool {
+    guard let b = app.bundleURL else { return false }
+    return FileManager.default.fileExists(atPath: b.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
+}
+
+func walkCount(_ appEl: AXUIElement) -> Int {
+    walked = 0
+    _ = build(appEl, [], 0)
+    return walked
+}
+
+func ensureWebAccessibility(_ app: NSRunningApplication, _ appEl: AXUIElement) {
+    if optNoWeb || !(optWeb || isElectron(app)) { return }
+    let key = "\(app.processIdentifier):\(Int(app.launchDate?.timeIntervalSince1970 ?? 0))"
+    var done = (try? Data(contentsOf: webStatePath)).flatMap { try? JSONDecoder().decode([String: Bool].self, from: $0) } ?? [:]
+    if done[key] == true { return }
+    let attr = "AXManualAccessibility" as CFString
+    var settable = DarwinBoolean(false)
+    let sErr = AXUIElementIsAttributeSettable(appEl, attr, &settable)
+    if sErr == .cannotComplete { return }  // still launching: try again on the next call, don't remember
     let t0 = now()
+    let before = walkCount(appEl)
+    let err = AXUIElementSetAttributeValue(appEl, attr, kCFBooleanTrue)
+    // Settle adaptively: re-walk until the tree stops changing (two equal counts), but give a tree that
+    // hasn't moved yet a little longer; capped at 2 s. Only ever on the first enable for this process.
+    var last = before, stable = 0, after = before
+    if err == .success {
+        while now() - t0 < 2000 {
+            usleep(150_000)
+            after = walkCount(appEl)
+            stable = after == last ? stable + 1 : 0
+            last = after
+            if stable >= 1 && (after != before || now() - t0 > 600) { break }
+        }
+    }
+    // Remember only final outcomes; transient errors (no permission yet, a messaging timeout) retry next call.
+    if [.success, .attributeUnsupported, .notImplemented].contains(err) {
+        done[key] = true
+        // forget processes that have exited (or whose pid now belongs to a newer launch)
+        done = done.filter { k, _ in
+            let p = k.split(separator: ":")
+            guard p.count == 2, let pid = Int32(p[0]), let a = NSRunningApplication(processIdentifier: pid) else { return false }
+            return "\(Int(a.launchDate?.timeIntervalSince1970 ?? 0))" == p[1]
+        }
+        try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(done).write(to: webStatePath)
+    }
+    info(String(format: "web accessibility for %@ (%@): %@, nodes %d -> %d in %.0fms",
+                app.localizedName ?? "?", optWeb ? "--web" : "Electron",
+                err == .success ? "on" : "not settable (\(err.rawValue), settable=\(settable.boolValue))", before, after, now() - t0))
+}
+
+func snapshot(_ app: NSRunningApplication, diff: Bool = false, label what: String = "") {
     let appEl = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(appEl, 2.0)
+    ensureWebAccessibility(app, appEl)
+    let t0 = now()
     walked = 0; refs = [:]; out = ""; keys = [:]; keySeen = [:]
     let prev = (try? Data(contentsOf: refPath)).flatMap { try? JSONDecoder().decode(RefFile.self, from: $0) }
     let samePid = prev?.pid == app.processIdentifier
