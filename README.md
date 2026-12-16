@@ -99,11 +99,12 @@ axdom set <ref> 'value'                   # set a value directly
 
 Actions print only what changed (`--full` for the whole DOM, `--no-snap` for nothing).
 
-**Electron apps** (Slack, VS Code, Notion, Claude, ...) are web pages inside a Mac app, and Chromium keeps
-their accessibility tree off until an assistive tool asks. axdom detects Electron and switches it on
-(`AXManualAccessibility`, as Electron documents) once per app launch, so the page's buttons and text show
-up in the DOM. That costs the app some performance, so it happens only for the app you snapshot, and it
-stays on until the app quits. `--no-web` skips it; `--web` forces it for any app, such as a Chromium browser.
+**Electron apps** (Slack, VS Code, Notion, Claude, ...) are web pages inside a Mac app. Chromium builds
+their accessibility tree only once an assistive tool starts asking, so right after launch an app can show
+nothing but its window buttons (Upscayl: 10 nodes, then 28 with the full page a second later). On first
+contact axdom waits for that tree to settle, and also sets `AXManualAccessibility` (as Electron documents)
+for older Electron versions that don't build it on their own. It's done once per app launch, only for the
+app you snapshot. `--no-web` skips it; `--web` applies it to any app, such as a Chromium browser.
 
 ## A Mac assistant on any model (Gemini POC)
 
