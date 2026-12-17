@@ -547,6 +547,9 @@ func typeChunk(_ s: String) {
         let chunk = Array(units[i..<min(i + 16, units.count)])
         for down in [true, false] {
             let ev = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)
+            // Explicitly no modifiers: otherwise a typed character can inherit a modifier from a key combo
+            // sent just before (e.g. Cmd from cmd+n) and turn into a shortcut (Cmd+K, Cmd+E, ...) instead of text.
+            ev?.flags = []
             chunk.withUnsafeBufferPointer { ev?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: $0.baseAddress) }
             ev?.post(tap: .cghidEventTap)
         }
@@ -667,15 +670,33 @@ case "type":
     guard let raw = args.first else { die("usage: axdom type <text> [--ref r] [--at end|caret] [--keys]") }
     let text = raw.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\t", with: "\t")
     let t0 = now()
+    let textRoles: Set = ["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"]
     var pid: Int32
     var target: AXUIElement?
+    var focusWarning = ""
     if let r = optRef {
         let (el, _, rf) = resolve(r); pid = rf.pid; target = el
     } else {
         pid = optApp.flatMap { findApp($0)?.processIdentifier } ?? loadRefs().pid
-        if let f = getAttr(AXUIElementCreateApplication(pid), "AXFocusedUIElement"), CFGetTypeID(f) == AXUIElementGetTypeID() {
-            target = (f as! AXUIElement)
+        let appEl = AXUIElementCreateApplication(pid)
+        func focusedEl() -> AXUIElement? {
+            guard let f = getAttr(appEl, "AXFocusedUIElement"), CFGetTypeID(f) == AXUIElementGetTypeID() else { return nil }
+            return (f as! AXUIElement)
         }
+        if optKeys {
+            // Wait briefly (up to ~1.5 s) for a text input to have focus before sending keystrokes.
+            var ready = false
+            for _ in 0..<30 {
+                if let f = focusedEl(), textRoles.contains((getAttr(f, "AXRole") as? String) ?? "") { ready = true; break }
+                usleep(50_000)
+            }
+            // Still type (keys are legitimate for non-text targets, e.g. Calculator), but say so clearly.
+            if !ready {
+                let role = focusedEl().flatMap { getAttr($0, "AXRole") as? String } ?? "nothing"
+                focusWarning = " — WARNING: no text field had focus (keys went to \(role.replacingOccurrences(of: "AX", with: "").lowercased())); click the field or pass --ref N"
+            }
+        }
+        target = focusedEl()
     }
     var how = "keystrokes"
     let focused = target.map { (getAttr($0, "AXFocused") as? Bool) ?? false } ?? false
@@ -684,8 +705,22 @@ case "type":
         how = "AX insert" + (atEnd ? " at end" : " at caret")
     } else {
         activate(pid)
-        if let el = target, optRef != nil, !focused,
-           AXUIElementSetAttributeValue(el, "AXFocused" as CFString, kCFBooleanTrue) != .success, let p = center(el) {
+        if optKeys, let el = target, textRoles.contains((getAttr(el, "AXRole") as? String) ?? "") {
+            // Give the field real keyboard focus with one mouse click, the way a person would. An app can
+            // report a text area as focused while keystrokes still go elsewhere (after Notes' cmd+n they go
+            // to the sidebar, whose type-to-select swallows them). Click near the bottom of the field, usually
+            // empty space, so no checkbox or link is hit, then restore the caret/selection it had.
+            let r = fetch(el)
+            if r.frame.size != .zero {
+                let saved = getAttr(el, "AXSelectedTextRange")
+                mouseClick(CGPoint(x: r.frame.midX, y: r.frame.maxY - min(12, r.frame.height / 2)))
+                usleep(120_000)
+                if let s = saved, CFGetTypeID(s) == AXValueGetTypeID() {
+                    AXUIElementSetAttributeValue(el, "AXSelectedTextRange" as CFString, s)
+                }
+            }
+        } else if let el = target, optRef != nil, !focused,
+                  AXUIElementSetAttributeValue(el, "AXFocused" as CFString, kCFBooleanTrue) != .success, let p = center(el) {
             mouseClick(p)
         }
         if let el = target, atEnd, let v = getAttr(el, "AXValue") as? String {
@@ -693,7 +728,8 @@ case "type":
             if let rv = AXValueCreate(.cfRange, &r) { AXUIElementSetAttributeValue(el, "AXSelectedTextRange" as CFString, rv) }
         }
         usleep(150_000)  // let a just-created or just-focused field get ready for input
-        let before = target.flatMap { getAttr($0, "AXValue") as? String }
+        // An empty field can have no value at all: treat that as "" so the landed-text check still runs.
+        let before: String? = target.map { (getAttr($0, "AXValue") as? String) ?? "" }
         typeText(text)
         usleep(150_000)
         if let el = target, let b = before {
@@ -709,7 +745,7 @@ case "type":
             }
         }
     }
-    afterAction(pid, "type \(text.count) chars via \(how)", t0)
+    afterAction(pid, "type \(text.count) chars via \(how)\(focusWarning)", t0)
 
 case "select":
     // Select text inside a text element (to then format it via a menu or key), or place the caret.
