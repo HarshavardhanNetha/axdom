@@ -77,7 +77,8 @@ mw = [r for r in mw_orig if r["arm"] != "screenshot" and CALC not in r["task"]] 
 mw_arms = ["dom2", "screenshot", "agent-desktop", "dom"]
 mw3 = [r for r in mw if r["arm"] in mw_arms]
 peek = [r for r in mw if r["arm"] == "peekaboo"]
-held = load("mw-heldout.jsonl")
+held = load("mw-heldout-v3.jsonl")        # current: axdom build 588bf48 (typing fix), both arms
+held_first = load("mw-heldout.jsonl")     # first held-out run, before the typing fix (history)
 held_arms = [a for a in ["dom2", "screenshot"] if any(r["arm"] == a for r in held)]
 notes = load("v3-final.jsonl", "v4-existing-tools.jsonl")
 notes_arms = ["screenshot", "agent-desktop", "dom", "peekaboo"]
@@ -86,6 +87,7 @@ data = dict(
     labels=ARM_LABEL, order=ARM_ORDER,
     mw=dict(summary=summarize(mw3, mw_arms), tasks=per_task(mw3, mw_arms), arms=mw_arms),
     held=dict(summary=summarize(held, held_arms), tasks=per_task(held, held_arms), arms=held_arms) if held else None,
+    held_first=summarize(held_first, held_arms) if held_first else None,
     peek=summarize(peek, ["peekaboo", "dom", "screenshot", "agent-desktop"]).get("peekaboo"),
     notes=dict(summary=summarize(notes, notes_arms), tasks=per_task(notes, notes_arms), arms=notes_arms),
 )
@@ -195,7 +197,7 @@ body.shot .toggle, body.shot #tiles { display: none !important; }
 
 <section id="held-section">
 <h2>Held-out test: 10 new macOSWorld tasks</h2>
-<p class="lede">Ten tasks from macOSWorld (NeurIPS 2025) that no version of axdom had seen, picked before any run and graded by the benchmark's own AppleScript checks. axdom v0.2 against a screenshot-only agent, alternating task by task, 3 runs each.</p>
+<p class="lede">Ten tasks from macOSWorld (NeurIPS 2025) that no version of axdom had seen, picked before any run and graded by the benchmark's own AppleScript checks. axdom v0.2 against a screenshot-only agent, alternating task by task, 3 runs each. Current build (17 December 2026), after the typing fix described below. The 2×2 table task can't be passed by anyone: its grader is broken in macOSWorld itself (<a href="https://github.com/showlab/macosworld/issues/3">reported upstream</a>).</p>
 <div class="capture" id="cap-held-charts"><div class="legend" id="legend-held"></div>
 <div class="charts">
   <div class="card chart"><h3>Tasks completed</h3><div class="sub">out of 30 runs</div><div class="bars" id="h-success"></div></div>
@@ -219,6 +221,10 @@ body.shot .toggle, body.shot #tiles { display: none !important; }
 <h3 style="margin:20px 0 8px">Per task</h3>
 <p class="lede">Each cell: runs passed out of 3, median input tokens, median time. Tasks marked * use an adapted grader, because the original one can't pass on this macOS version.</p>
 <div class="capture" id="cap-r1-table"><div class="card tablewrap"><table id="t-mw"></table></div></div>
+
+<h2>Typing fix, 17 December 2026</h2>
+<div class="card"><p style="margin:0 0 8px;color:var(--text-secondary)">The first held-out run found a bug in axdom's keystroke typing: after a key combo such as Cmd+N, the Command flag stayed on the next synthetic key events, so the first line of text went out as shortcuts instead of letters. That cost axdom the "Meeting Minutes" task (0/3). Typed characters now carry no modifiers. The screenshot baseline types through the same code, so both approaches were rerun on the fixed build.</p>
+<div class="tablewrap"><table id="t-held-history"></table></div></div>
 
 <h2>Correction, 15 December 2026</h2>
 <div class="card"><p style="margin:0 0 8px;color:var(--text-secondary)">An earlier version of this page misreported round 1 because of bugs in the benchmark harness (not in axdom). All were fixed and the affected runs were redone.</p>
@@ -318,6 +324,12 @@ const tiles = H && H.dom2 && H.screenshot ? [
 ];
 $("tiles").innerHTML = tiles.map(([k, v, s]) => `<div class="card tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join("");
 
+if (DATA.held && DATA.held_first) {
+  const F = DATA.held_first, Hs = DATA.held.summary;
+  const row = (name, s) => `<td>${name}</td>` + ["dom2", "screenshot"].map(a => s[a] ? `<td><span class="swatch" style="background:${color(a)}"></span>${s[a].ok}/${s[a].n} · ${s[a].tok}k · ${s[a].time}s · ${s[a].turns} steps · $${s[a].cost.toFixed(2)}</td>` : "<td>–</td>").join("");
+  $("t-held-history").innerHTML = `<thead><tr><th>Held-out run</th><th>${L.dom2}</th><th>${L.screenshot}</th></tr></thead><tbody>
+    <tr>${row("First run (before the fix)", F)}</tr><tr>${row("Current (fixed build)", Hs)}</tr></tbody>`;
+}
 if (DATA.held) {
   legend($("legend-held"), DATA.held.arms); chartSet("h", DATA.held); table($("t-held"), DATA.held, DATA.held.arms);
 } else { $("held-section").style.display = "none"; }

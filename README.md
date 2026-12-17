@@ -45,8 +45,15 @@ Tested on [macOSWorld](https://github.com/showlab/macosworld) (NeurIPS 2025) tas
 
 ![axdom vs screenshots on 10 unseen macOSWorld tasks](docs/post/held-charts.png)
 
-Screenshots pass 2 more of the 30 runs. axdom gets nearly the same result for ~40% less cost and
-~40% fewer steps (8.6 vs 14.8 turns per task), with 27% fewer median input tokens and the same time.
+Screenshots pass 1 more of the 30 runs (27 vs 26). axdom gets there in ~35% fewer steps (6.6 vs 10.2
+per task), at ~25% lower cost ($1.03 vs $1.37) and slightly faster (14 s vs 16 s median); median input
+tokens are about the same (30.7k vs 28.4k). One task, a 2×2 table in Notes, can't be passed by anyone:
+its grader is broken in macOSWorld itself ([reported upstream](https://github.com/showlab/macosworld/issues/3)).
+Without it: 26/27 vs 27/27.
+
+These numbers are from the current build. The first held-out run (23 vs 25, ~40% cheaper) used a build
+with a keystroke bug that cost axdom one task; the fix also made the screenshot baseline cheaper,
+because it types through the same code. Both runs are on the [results page](docs/results.html).
 
 ![Per task: 10 unseen macOSWorld tasks](docs/post/held-table.png)
 
@@ -65,6 +72,8 @@ Full results, per-task tables and method notes: [`docs/results.html`](docs/resul
 - The screenshot baseline is a minimal shot-and-click loop at 1280px, not a polished product.
 - Screenshots still win where there's nothing to read (games, video, canvas apps). The likely end
   state is both: read the page when it's there, look at the screen when it isn't.
+- axdom had a typing bug (a modifier from Cmd+N leaked into typed text), fixed on 17 December 2026;
+  the held-out numbers above are from the fixed build.
 - The harness had three bugs, found and fixed before publishing: Calculator started with the answer
   on screen; the screenshot baseline received accessibility output; and axdom's focus check blocked
   the screenshot agent in some dialogs. All affected runs were redone. Details in `docs/results.html`.
