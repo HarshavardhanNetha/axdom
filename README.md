@@ -102,11 +102,13 @@ axdom type 'text' [--ref N] [--at end|caret] [--keys]
                                           # keystrokes so the app formats as you type
 axdom select <ref> 'text' | --at start|end   # select text or place the caret
 axdom read <ref>                          # full text of an element
+axdom find <App> --role slider --name volume   # only matching elements + refs (no full snapshot)
 axdom key 'cmd+n' | 'tab tab return'      # one or more key presses
-axdom set <ref> 'value'                   # set a value directly
+axdom set <ref> 'value' | 50% | 0.5       # set a text value, or a slider/stepper by number or % of range
 ```
 
-Actions print only what changed (`--full` for the whole DOM, `--no-snap` for nothing).
+Actions print only what changed (`--full` for the whole DOM, `--no-snap` for nothing). When a sheet, dialog,
+popover or Open/Save panel is open, output starts with an `open now: …` line, so the agent deals with it first.
 
 **Electron apps** (Slack, VS Code, Notion, Claude, ...) are web pages inside a Mac app. Chromium builds
 their accessibility tree only once an assistive tool starts asking, so right after launch an app can show

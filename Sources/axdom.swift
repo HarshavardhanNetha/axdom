@@ -183,16 +183,6 @@ let TAG: [String: String] = [
 struct RefEntry: Codable { let path: [Int]; let role: String; let label: String; var pid: Int32? = nil }
 var emitPid: Int32? = nil  // set while emitting another process's elements (Open/Save panels)
 
-/// Open and Save dialogs run in a separate macOS process (the AppKit panel service), so an app's own tree
-/// doesn't contain them. These are the panel processes that currently show a window.
-func openPanelApps() -> [NSRunningApplication] {
-    NSWorkspace.shared.runningApplications.filter { a in
-        guard a.processIdentifier > 0, (a.bundleIdentifier ?? "").lowercased().contains("openandsavepanelservice") else { return false }
-        let el = AXUIElementCreateApplication(a.processIdentifier)
-        AXUIElementSetMessagingTimeout(el, 1.0)
-        return ((getAttr(el, "AXWindows") as? [AXUIElement]) ?? []).isEmpty == false
-    }
-}
 func isPanelService(_ pid: Int32) -> Bool {
     (NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "").lowercased().contains("openandsavepanelservice")
 }
@@ -397,7 +387,10 @@ func ensureWebAccessibility(_ app: NSRunningApplication, _ appEl: AXUIElement) {
 /// open dialog (e.g. Keynote's Go To Slide), so snapshots name them first.
 func openDialogs(_ n: Node, _ acc: inout [String]) {
     let r = n.raw
+    let id = r.ident.lowercased()
     let kind: String? = r.role == "AXSheet" ? "sheet" : r.role == "AXPopover" ? "popover"
+        : (r.role == "AXWindow" && id.contains("open-panel")) ? "Open dialog"
+        : (r.role == "AXWindow" && id.contains("save-panel")) ? "Save dialog"
         : (r.role == "AXWindow" && (r.subrole == "AXDialog" || r.subrole == "AXSystemDialog")) ? "dialog" : nil
     if let k = kind {
         var t: [String] = []
@@ -423,18 +416,6 @@ func snapshot(_ app: NSRunningApplication, diff: Bool = false, label what: Strin
     let root = build(appEl, [], 0)
     let t1 = now()
     if optRaw { emitRaw(root, 0) } else { emit(root, 0) }
-    var panelNames: [String] = []
-    if !optRaw {
-        for pa in openPanelApps() {
-            let proot = build(AXUIElementCreateApplication(pa.processIdentifier), [], 0)
-            emitPid = pa.processIdentifier
-            out += "<panel label=\"Open/Save dialog (separate process)\">\n"
-            for k in proot.kids { emit(k, 1) }
-            out += "</panel>\n"
-            emitPid = nil
-            panelNames.append("Open/Save dialog")
-        }
-    }
     try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
     let rf = RefFile(pid: app.processIdentifier, app: app.localizedName ?? "", refs: refs, keys: keys, text: out)
     try? JSONEncoder().encode(rf).write(to: refPath)
@@ -444,7 +425,6 @@ func snapshot(_ app: NSRunningApplication, diff: Bool = false, label what: Strin
     }
     var dialogs: [String] = []
     if !optRaw { openDialogs(root, &dialogs) }
-    dialogs += panelNames
     lastDialogs = dialogs
     if !dialogs.isEmpty {
         printed = "<!-- open now: \(dialogs.joined(separator: ", ")); deal with it first -->\n" + printed
