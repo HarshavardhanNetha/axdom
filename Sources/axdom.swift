@@ -180,7 +180,22 @@ let TAG: [String: String] = [
     "AXRadioGroup": "radiogroup", "AXPopover": "popover", "AXSearchField": "search",
 ]
 
-struct RefEntry: Codable { let path: [Int]; let role: String; let label: String }
+struct RefEntry: Codable { let path: [Int]; let role: String; let label: String; var pid: Int32? = nil }
+var emitPid: Int32? = nil  // set while emitting another process's elements (Open/Save panels)
+
+/// Open and Save dialogs run in a separate macOS process (the AppKit panel service), so an app's own tree
+/// doesn't contain them. These are the panel processes that currently show a window.
+func openPanelApps() -> [NSRunningApplication] {
+    NSWorkspace.shared.runningApplications.filter { a in
+        guard a.processIdentifier > 0, (a.bundleIdentifier ?? "").lowercased().contains("openandsavepanelservice") else { return false }
+        let el = AXUIElementCreateApplication(a.processIdentifier)
+        AXUIElementSetMessagingTimeout(el, 1.0)
+        return ((getAttr(el, "AXWindows") as? [AXUIElement]) ?? []).isEmpty == false
+    }
+}
+func isPanelService(_ pid: Int32) -> Bool {
+    (NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "").lowercased().contains("openandsavepanelservice")
+}
 struct RefFile: Codable {
     let pid: Int32; let app: String; let refs: [String: RefEntry]
     var keys: [String: String]? = nil   // element identity key -> ref, so refs stay stable across snapshots
@@ -271,7 +286,7 @@ func emit(_ n: Node, _ d: Int) {
         var rowText = ""
         if r.role == "AXRow" { var acc: [String] = []; texts(n, &acc); rowText = acc.joined(separator: " · ") }
         let id = stableRef("\(r.role)|\(r.subrole)|\(lab)|\(rowText)|\(r.ident)")
-        refs[id] = RefEntry(path: n.path, role: r.role, label: lab)
+        refs[id] = RefEntry(path: n.path, role: r.role, label: lab, pid: emitPid)
         a += " ref=\(id)"
     }
     if !lab.isEmpty { a += " label=\"\(esc(clip(lab, 60)))\"" }
@@ -408,6 +423,18 @@ func snapshot(_ app: NSRunningApplication, diff: Bool = false, label what: Strin
     let root = build(appEl, [], 0)
     let t1 = now()
     if optRaw { emitRaw(root, 0) } else { emit(root, 0) }
+    var panelNames: [String] = []
+    if !optRaw {
+        for pa in openPanelApps() {
+            let proot = build(AXUIElementCreateApplication(pa.processIdentifier), [], 0)
+            emitPid = pa.processIdentifier
+            out += "<panel label=\"Open/Save dialog (separate process)\">\n"
+            for k in proot.kids { emit(k, 1) }
+            out += "</panel>\n"
+            emitPid = nil
+            panelNames.append("Open/Save dialog")
+        }
+    }
     try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
     let rf = RefFile(pid: app.processIdentifier, app: app.localizedName ?? "", refs: refs, keys: keys, text: out)
     try? JSONEncoder().encode(rf).write(to: refPath)
@@ -417,6 +444,7 @@ func snapshot(_ app: NSRunningApplication, diff: Bool = false, label what: Strin
     }
     var dialogs: [String] = []
     if !optRaw { openDialogs(root, &dialogs) }
+    dialogs += panelNames
     lastDialogs = dialogs
     if !dialogs.isEmpty {
         printed = "<!-- open now: \(dialogs.joined(separator: ", ")); deal with it first -->\n" + printed
@@ -480,7 +508,7 @@ func loadRefs() -> RefFile {
 func resolve(_ ref: String) -> (AXUIElement, RefEntry, RefFile) {
     let rf = loadRefs()
     guard let e = rf.refs[ref] else { die("ref \(ref) is not in the current UI — run `axdom snapshot` to see it") }
-    var el = AXUIElementCreateApplication(rf.pid)
+    var el = AXUIElementCreateApplication(e.pid ?? rf.pid)
     AXUIElementSetMessagingTimeout(el, 2.0)
     for i in e.path {
         guard let kids = getAttr(el, "AXChildren") as? [AXUIElement], i < kids.count
@@ -503,7 +531,7 @@ func focusedPid() -> Int32? {
 /// process's activate(), so also ask via AX, then verify — and refuse to send keystrokes
 /// if some other app would receive them.
 func activate(_ pid: Int32) {
-    if focusedPid() == pid { return }
+    if let f = focusedPid(), f == pid || isPanelService(f) { return }
     let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "app"
     AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXFrontmost" as CFString, kCFBooleanTrue)
     NSRunningApplication(processIdentifier: pid)?.activate()
@@ -726,12 +754,14 @@ case "type":
     let t0 = now()
     let textRoles: Set = ["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"]
     var pid: Int32
+    var actPid: Int32 = 0
     var target: AXUIElement?
     var focusWarning = ""
     if let r = optRef {
-        let (el, _, rf) = resolve(r); pid = rf.pid; target = el
+        let (el, e, rf) = resolve(r); pid = rf.pid; actPid = e.pid ?? rf.pid; target = el
     } else {
         pid = optApp.flatMap { findApp($0)?.processIdentifier } ?? loadRefs().pid
+        actPid = pid
         let appEl = AXUIElementCreateApplication(pid)
         func focusedEl() -> AXUIElement? {
             guard let f = getAttr(appEl, "AXFocusedUIElement"), CFGetTypeID(f) == AXUIElementGetTypeID() else { return nil }
@@ -758,7 +788,7 @@ case "type":
     if !optKeys, let el = target, axInsert(el, text, atEnd: atEnd) {
         how = "AX insert" + (atEnd ? " at end" : " at caret")
     } else {
-        activate(pid)
+        activate(actPid)
         if optKeys, let el = target, textRoles.contains((getAttr(el, "AXRole") as? String) ?? "") {
             // Give the field real keyboard focus with one mouse click, the way a person would. An app can
             // report a text area as focused while keystrokes still go elsewhere (after Notes' cmd+n they go
@@ -794,7 +824,7 @@ case "type":
             let squash: (String) -> String = { $0.filter { !$0.isWhitespace } }
             var after = b
             var missing: [String] = []
-            let appEl = AXUIElementCreateApplication(pid)
+            let appEl = AXUIElementCreateApplication(actPid)
             for _ in 0..<10 {
                 after = (getAttr(el, "AXValue") as? String) ?? b
                 // Some fields hand typing to a separate editor element that takes focus (Contacts' phone
@@ -866,6 +896,9 @@ case "find":
     if !lastDialogs.isEmpty { print("<!-- open now: \(lastDialogs.joined(separator: ", ")); deal with it first -->") }
     for h in hits.prefix(optLimit) { print(h) }
     print("<!-- \(hits.count) match\(hits.count == 1 ? "" : "es")\(hits.count > optLimit ? ", first \(optLimit) shown (--limit N)" : "") -->")
+    if hits.isEmpty {
+        print("<!-- Not every control is exposed (e.g. Music's volume popover). The app's menus often have the command: axdom menu \(app.localizedName ?? name) -->")
+    }
 
 case "read":
     // Full text of an element (snapshots clip long values).

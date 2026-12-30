@@ -171,6 +171,7 @@ Every action prints only what changed in the UI (- gone, + new); refs not mentio
 - `axdom read N` prints the full text of element N (snapshots shorten long text).
 - `axdom find <App> --role slider --name volume` lists only matching elements with their refs: use it instead of a whole snapshot to locate something (roles are the tags you see: button, input, row, slider, checkbox, menuitem ...).
 - `axdom set N 50%` sets a slider or stepper (a number, or a percentage of its range); `axdom set N 'text'` sets a text value.
+- Not every control is exposed to axdom (e.g. a volume popover): then look in the app's menus (`axdom menu <App>`), where a command like 'Set Volume to …' often does it in one step. Open and Save dialogs appear inside a <panel> block.
 - `axdom key 'COMBO ...'` presses one or more keys in order, e.g. `cmd+n`, `'tab tab return'`, `'cmd+a delete'`.
 - `axdom menu Notes` lists the menu bar's menus; `axdom menu Notes Format` prints that menu with refs you can click (no need to open it first).
 If a sheet, dialog or popover is open, output starts with an "open now" line: deal with it first. Every action prints only what changed in the UI (- gone, + new); refs not mentioned are unchanged and still valid. Lists show at most 40 rows. {COMMON}""",
