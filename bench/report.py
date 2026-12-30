@@ -17,9 +17,9 @@ def load(*names):
             rows += [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
     return [r for r in rows if "success" in r]
 
-ARM_LABEL = {"dom2": "axdom v0.2", "screenshot": "Screenshot", "agent-desktop": "agent-desktop",
+ARM_LABEL = {"dom3": "axdom v0.3", "dom2": "axdom v0.2", "screenshot": "Screenshot", "agent-desktop": "agent-desktop",
              "dom": "axdom v0.1", "peekaboo": "Peekaboo"}
-ARM_ORDER = ["dom2", "screenshot", "agent-desktop", "dom", "peekaboo"]  # fixed colour slots 1..5
+ARM_ORDER = ["dom2", "screenshot", "agent-desktop", "dom", "peekaboo", "dom3"]  # fixed colour slots 1..5
 
 TASK_LABEL = {
     "a1b99040": "Notes: titled note “Meeting Minutes”", "e4b774ef": "Notes: five titled notes",
@@ -104,7 +104,7 @@ HTML = r"""<!doctype html>
   --surface-0: #f4f3ef; --surface-1: #fcfcfb; --border: #e3e1da;
   --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #7b7a74;
   --grid: #ebe9e3; --accent: #2a78d6;
-  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4;
+  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4; --series-6: #008300;
   --good-bg: #e3f3ea; --good-fg: #0d6b3b; --bad-bg: #fbe7e5; --bad-fg: #a3261f; --mid-bg: #fdf1d6; --mid-fg: #7a5200;
 }
 @media (prefers-color-scheme: dark) {
@@ -113,7 +113,7 @@ HTML = r"""<!doctype html>
     --surface-0: #121211; --surface-1: #1a1a19; --border: #2e2d2a;
     --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
     --grid: #2a2927; --accent: #3987e5;
-    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181;
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181; --series-6: #008300;
     --good-bg: #13301f; --good-fg: #7fd6a3; --bad-bg: #3a1714; --bad-fg: #f19a92; --mid-bg: #342a10; --mid-fg: #e9c46a;
   }
 }
@@ -122,7 +122,7 @@ HTML = r"""<!doctype html>
   --surface-0: #121211; --surface-1: #1a1a19; --border: #2e2d2a;
   --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
   --grid: #2a2927; --accent: #3987e5;
-  --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181;
+  --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181; --series-6: #008300;
   --good-bg: #13301f; --good-fg: #7fd6a3; --bad-bg: #3a1714; --bad-fg: #f19a92; --mid-bg: #342a10; --mid-fg: #e9c46a;
 }
 * { box-sizing: border-box; }

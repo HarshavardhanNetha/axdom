@@ -45,6 +45,9 @@ let optApp = option("--app")
 let optAt = option("--at")
 let optKeys = flag("--keys")
 let optNth = Int(option("--nth") ?? "") ?? 1
+let optRole = option("--role")
+let optName = option("--name")
+let optLimit = Int(option("--limit") ?? "") ?? 25
 let optWeb = flag("--web")      // force Chromium accessibility on (any app, e.g. a Chromium browser)
 let optNoWeb = flag("--no-web") // never touch it, even for Electron apps
 let maxDepth = 60
@@ -375,7 +378,24 @@ func ensureWebAccessibility(_ app: NSRunningApplication, _ appEl: AXUIElement) {
                 err == .success ? "on" : "not settable (\(err.rawValue), settable=\(settable.boolValue))", before, after, now() - t0))
 }
 
-func snapshot(_ app: NSRunningApplication, diff: Bool = false, label what: String = "") {
+/// Sheets, dialogs and popovers that are open right now. Agents tend to fight the window behind an
+/// open dialog (e.g. Keynote's Go To Slide), so snapshots name them first.
+func openDialogs(_ n: Node, _ acc: inout [String]) {
+    let r = n.raw
+    let kind: String? = r.role == "AXSheet" ? "sheet" : r.role == "AXPopover" ? "popover"
+        : (r.role == "AXWindow" && (r.subrole == "AXDialog" || r.subrole == "AXSystemDialog")) ? "dialog" : nil
+    if let k = kind {
+        var t: [String] = []
+        if label(r).isEmpty { texts(n, &t) }
+        let name = label(r).isEmpty ? (t.first ?? "") : label(r)
+        acc.append(name.isEmpty ? k : "\(k) \"\(esc(clip(name, 50)))\"")
+    }
+    for k in n.kids { openDialogs(k, &acc) }
+}
+
+var lastDialogs: [String] = []
+
+func snapshot(_ app: NSRunningApplication, diff: Bool = false, label what: String = "", quiet: Bool = false) {
     let appEl = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(appEl, 2.0)
     ensureWebAccessibility(app, appEl)
@@ -395,6 +415,13 @@ func snapshot(_ app: NSRunningApplication, diff: Bool = false, label what: Strin
     if diff && samePid && !optFull, let old = prev?.text {
         printed = diffText(old, out, what)
     }
+    var dialogs: [String] = []
+    if !optRaw { openDialogs(root, &dialogs) }
+    lastDialogs = dialogs
+    if !dialogs.isEmpty {
+        printed = "<!-- open now: \(dialogs.joined(separator: ", ")); deal with it first -->\n" + printed
+    }
+    if quiet { return }
     print(printed, terminator: "")
     info(String(format: "snapshot %@: %d nodes walked in %.0fms, serialized in %.0fms, %d refs, %d chars (%d printed)",
                 app.localizedName ?? "?", walked, t1 - t0, now() - t1, refs.count, out.count, printed.count))
@@ -657,10 +684,37 @@ case "click":
 case "set":
     guard args.count >= 2 else { die("usage: axdom set <ref> <text>") }
     let t0 = now()
-    let (el, _, rf) = resolve(args[0])
-    let err = AXUIElementSetAttributeValue(el, "AXValue" as CFString, args[1] as CFString)
-    if err != .success { die("set failed (\(err.rawValue)) — try `type --ref`") }
-    afterAction(rf.pid, "set \(args[0])", t0)
+    let (el, e, rf) = resolve(args[0])
+    let current = getAttr(el, "AXValue")
+    let numericRoles: Set = ["AXSlider", "AXIncrementor", "AXValueIndicator", "AXLevelIndicator", "AXStepper"]
+    if numericRoles.contains(e.role) || current is NSNumber && !(current is String) {
+        // Sliders and steppers take a number: "50", "50%" (of the range) or "0.5".
+        let raw = args[1].trimmingCharacters(in: .whitespaces)
+        let pct = raw.hasSuffix("%")
+        guard let v = Double(pct ? String(raw.dropLast()) : raw) else { die("set: '\(args[1])' is not a number") }
+        let lo = (getAttr(el, "AXMinValue") as? NSNumber)?.doubleValue ?? 0
+        let hi = (getAttr(el, "AXMaxValue") as? NSNumber)?.doubleValue ?? 100
+        let target = pct ? lo + (hi - lo) * v / 100 : v
+        var how = "value"
+        if AXUIElementSetAttributeValue(el, "AXValue" as CFString, NSNumber(value: target)) != .success {
+            // Not settable: step towards the target with increment / decrement actions.
+            how = "steps"
+            for _ in 0..<200 {
+                let cur = (getAttr(el, "AXValue") as? NSNumber)?.doubleValue ?? target
+                if abs(cur - target) <= max((hi - lo) / 200, 0.0001) { break }
+                let act = cur < target ? "AXIncrement" : "AXDecrement"
+                if AXUIElementPerformAction(el, act as CFString) != .success { break }
+                let next = (getAttr(el, "AXValue") as? NSNumber)?.doubleValue ?? cur
+                if (cur < target && next >= target) || (cur > target && next <= target) || next == cur { break }
+            }
+        }
+        let now_ = (getAttr(el, "AXValue") as? NSNumber)?.doubleValue
+        afterAction(rf.pid, "set \(args[0]) to \(now_.map { String(format: "%g", $0) } ?? "?") via \(how) (range \(String(format: "%g", lo))–\(String(format: "%g", hi)))", t0)
+    } else {
+        let err = AXUIElementSetAttributeValue(el, "AXValue" as CFString, args[1] as CFString)
+        if err != .success { die("set failed (\(err.rawValue)) — try `type --ref`") }
+        afterAction(rf.pid, "set \(args[0])", t0)
+    }
 
 case "type":
     // Default: insert through accessibility (fast, works with the app in the background, but
@@ -791,6 +845,27 @@ case "select":
           AXUIElementSetAttributeValue(el, "AXSelectedTextRange" as CFString, rv) == .success
     else { die("ref \(ref) does not support text selection") }
     afterAction(rf.pid, "select \(range.length) chars at \(range.location)", t0)
+
+case "find":
+    // Search instead of a whole snapshot: elements whose tag/role and text match, with their refs.
+    // Refs are the same ones a snapshot would give (and become the current snapshot's refs).
+    guard let name = args.first ?? optApp, let app = findApp(name) else { die("usage: axdom find <App> [--role R] [--name text] [--limit N]") }
+    if optRole == nil && optName == nil { die("find: give --role and/or --name") }
+    snapshot(app, quiet: true)
+    let role = optRole.map { $0.lowercased().replacingOccurrences(of: "ax", with: "") }
+    let needle = optName?.lowercased()
+    var hits: [String] = []
+    for l in out.split(separator: "\n") {
+        let t = l.trimmingCharacters(in: .whitespaces)
+        guard t.hasPrefix("<"), !t.hasPrefix("</"), !t.hasPrefix("<!--") else { continue }
+        let tag = String(t.dropFirst().prefix { $0.isLetter }).lowercased()
+        if let r = role, tag != r, !(r == "input" && tag == "search"), !(r == "textarea" && tag == "input") { continue }
+        if let n = needle, !t.lowercased().contains(n) { continue }
+        hits.append(t)
+    }
+    if !lastDialogs.isEmpty { print("<!-- open now: \(lastDialogs.joined(separator: ", ")); deal with it first -->") }
+    for h in hits.prefix(optLimit) { print(h) }
+    print("<!-- \(hits.count) match\(hits.count == 1 ? "" : "es")\(hits.count > optLimit ? ", first \(optLimit) shown (--limit N)" : "") -->")
 
 case "read":
     // Full text of an element (snapshots clip long values).

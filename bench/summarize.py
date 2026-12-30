@@ -20,6 +20,6 @@ hdr = ("task", "arm", "success", "time", "turns", "input tok", "output tok", "co
 print("| " + " | ".join(hdr) + " |\n|" + "---|" * len(hdr))
 tasks = sorted({t for t, _ in by if t != "ALL"}) + ["ALL"]
 for t in tasks:
-    for arm in ("screenshot", "peekaboo", "agent-desktop", "dom", "dom2"):
+    for arm in ("screenshot", "peekaboo", "agent-desktop", "dom", "dom2", "dom3"):
         if (t, arm) in by:
             print("| " + " | ".join((t, arm) + fmt(by[(t, arm)])) + " |")

@@ -159,6 +159,23 @@ Every action prints only what changed in the UI (- gone, + new); refs not mentio
 Every action prints only what changed in the UI (- gone, + new); refs not mentioned are unchanged and still valid. Lists show at most 40 rows. {COMMON}""",
         tools="Bash",
         allowed=[f"Bash(axdom {c}:*)" for c in "snapshot click type key set menu select read".split()],
+        bin=BIN / "v0.2",  # frozen v0.2 (d8edf80): build with swiftc -O Sources/v0.2/axdom.swift -o bin/v0.2/axdom
+    ),
+    "dom3": dict(  # axdom v0.3: find, numeric set, open-dialog notice
+        system=f"""You control macOS apps through the `axdom` CLI, run with the Bash tool. Commands:
+- `axdom snapshot Notes` prints the app's UI as a compact DOM; interactive elements carry ref=N.
+- `axdom click N` clicks element N (rows get selected, buttons pressed).
+- `axdom type 'text' --ref N` inserts text into element N (at its end, or at the caret if it is focused). Without --ref it types into the focused element. '\\n' is a newline, '\\t' a tab.
+  Add `--keys` to type with real keystrokes when the app should react as you type: a title style on a new document's first line, "- " starting a list, Tab moving between table cells, autocomplete.
+- `axdom select N 'text'` selects that text inside element N (then format it, e.g. via a menu); `axdom select N --at end` puts the caret at the end.
+- `axdom read N` prints the full text of element N (snapshots shorten long text).
+- `axdom find <App> --role slider --name volume` lists only matching elements with their refs: use it instead of a whole snapshot to locate something (roles are the tags you see: button, input, row, slider, checkbox, menuitem ...).
+- `axdom set N 50%` sets a slider or stepper (a number, or a percentage of its range); `axdom set N 'text'` sets a text value.
+- `axdom key 'COMBO ...'` presses one or more keys in order, e.g. `cmd+n`, `'tab tab return'`, `'cmd+a delete'`.
+- `axdom menu Notes` lists the menu bar's menus; `axdom menu Notes Format` prints that menu with refs you can click (no need to open it first).
+If a sheet, dialog or popover is open, output starts with an "open now" line: deal with it first. Every action prints only what changed in the UI (- gone, + new); refs not mentioned are unchanged and still valid. Lists show at most 40 rows. {COMMON}""",
+        tools="Bash",
+        allowed=[f"Bash(axdom {c}:*)" for c in "snapshot click type key set menu select read find".split()],
     ),
     "screenshot": dict(
         system=f"""You control macOS apps through the `axdom` CLI, run with the Bash tool, and you see the screen with the Read tool. Commands:
