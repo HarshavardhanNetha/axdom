@@ -114,9 +114,20 @@ nothing but its window buttons (Upscayl: 10 nodes, then 28 with the full page a 
 contact axdom waits for that tree to settle, and also sets `AXManualAccessibility` (as Electron documents)
 for older Electron versions that don't build it on their own. It's done once per app launch, only for the
 app you snapshot. `--no-web` skips it; `--web` applies it to any app, such as a Chromium browser.
-Status: early. Measured so far on two Electron apps (Claude: 306 nodes, ~7k characters; Upscayl: 28 nodes).
-Large Electron apps (VS Code-based editors, Slack, Figma) and Chromium browsers via `--web` haven't been
-measured yet, and the macOSWorld results above contain no Electron tasks.
+Measured (30 Dec 2026), elements before → after the first-contact wait, and snapshot size:
+
+| App | Elements | Snapshot |
+|---|---|---|
+| Figma (open with files) | 16 → 292 | 45 refs, ~4.5k characters |
+| MongoDB Compass (open) | 13 → 381 | 66 refs, ~6.5k characters |
+| Cursor (just launched, start screen) | 13 → 175 | 18 refs, ~2.5k characters |
+| Granola (just launched) | 13 → 36 | 6 refs, ~1k characters |
+| Claude (open) | 306 | ~7k characters |
+
+Every app showed only its window chrome (13–16 elements) at first contact and its full interface about
+0.4 s later, so the wait matters. Snapshots stayed at 1–7k characters (roughly 300–2,000 tokens). Not yet
+measured: an editor with a large project open, Slack, Chromium browsers via `--web`; the macOSWorld results
+above contain no Electron tasks.
 
 ## A Mac assistant on any model (Gemini POC)
 

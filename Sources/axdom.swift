@@ -733,10 +733,27 @@ case "type":
         typeText(text)
         usleep(150_000)
         if let el = target, let b = before {
-            let after = (getAttr(el, "AXValue") as? String) ?? b
             // Check every typed line landed (skip text with tabs: those fill other fields or table cells).
+            // Ignore whitespace (apps reformat input, e.g. Contacts shows 96910380 as "96910 380"), and give
+            // the app up to ~1 s to report the new value: some update what accessibility sees with a delay.
             let lines = text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
-            let missing = text.contains("\t") ? [] : lines.filter { !after.contains($0) }
+            let squash: (String) -> String = { $0.filter { !$0.isWhitespace } }
+            var after = b
+            var missing: [String] = []
+            let appEl = AXUIElementCreateApplication(pid)
+            for _ in 0..<10 {
+                after = (getAttr(el, "AXValue") as? String) ?? b
+                // Some fields hand typing to a separate editor element that takes focus (Contacts' phone
+                // field); the original element never reports the new text. Read the focused one too.
+                if let f = getAttr(appEl, "AXFocusedUIElement"), CFGetTypeID(f) == AXUIElementGetTypeID(),
+                   let fv = getAttr(f as! AXUIElement, "AXValue") as? String, fv != after {
+                    after = after + "\n" + fv
+                }
+                let a = squash(after)
+                missing = text.contains("\t") ? [] : lines.filter { !a.contains(squash($0)) }
+                if after != b && missing.isEmpty { break }
+                usleep(100_000)
+            }
             if after == b {
                 how = "keystrokes — WARNING: element value unchanged, text may not have landed"
             } else if !missing.isEmpty {
