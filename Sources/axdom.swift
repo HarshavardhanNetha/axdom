@@ -703,18 +703,31 @@ case "set":
         let lo = (getAttr(el, "AXMinValue") as? NSNumber)?.doubleValue ?? 0
         let hi = (getAttr(el, "AXMaxValue") as? NSNumber)?.doubleValue ?? 100
         let target = pct ? lo + (hi - lo) * v / 100 : v
-        var how = "value"
-        if AXUIElementSetAttributeValue(el, "AXValue" as CFString, NSNumber(value: target)) != .success {
-            // Not settable: step towards the target with increment / decrement actions.
-            how = "steps"
+        // Prefer increment/decrement actions: they go through the control's own action, like a person
+        // dragging it. Writing AXValue can change what the slider shows without the app reacting
+        // (Music's volume slider showed 0.5 while the volume stayed at 100%).
+        var how = "steps"
+        let acts = actionNames(el)
+        if acts.contains("AXIncrement") && acts.contains("AXDecrement") {
             for _ in 0..<200 {
                 let cur = (getAttr(el, "AXValue") as? NSNumber)?.doubleValue ?? target
                 if abs(cur - target) <= max((hi - lo) / 200, 0.0001) { break }
                 let act = cur < target ? "AXIncrement" : "AXDecrement"
                 if AXUIElementPerformAction(el, act as CFString) != .success { break }
+                usleep(15_000)
                 let next = (getAttr(el, "AXValue") as? NSNumber)?.doubleValue ?? cur
-                if (cur < target && next >= target) || (cur > target && next <= target) || next == cur { break }
+                if next == cur { break }
+                // stop at the step closest to the target
+                if (cur < target && next > target) || (cur > target && next < target) {
+                    if abs(next - target) > abs(cur - target) {
+                        AXUIElementPerformAction(el, (act == "AXIncrement" ? "AXDecrement" : "AXIncrement") as CFString)
+                    }
+                    break
+                }
             }
+        } else {
+            how = "value (no increment/decrement actions; the app may not react, check its effect)"
+            if AXUIElementSetAttributeValue(el, "AXValue" as CFString, NSNumber(value: target)) != .success { die("set: this control can't be set") }
         }
         let now_ = (getAttr(el, "AXValue") as? NSNumber)?.doubleValue
         afterAction(rf.pid, "set \(args[0]) to \(now_.map { String(format: "%g", $0) } ?? "?") via \(how) (range \(String(format: "%g", lo))–\(String(format: "%g", hi)))", t0)
